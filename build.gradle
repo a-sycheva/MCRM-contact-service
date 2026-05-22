@@ -169,7 +169,11 @@ jib {
     image = 'gcr.io/distroless/java-base-debian12:nonroot'
   }
   to {
-    image = 'gitea.mentee-power.ru/mentee-power/demo-service'
+    // Образ = gitea.mentee-power.ru/<орг>/<репо>. В CI <орг>/<репо> берём из
+    // GITHUB_REPOSITORY (Gitea Actions выставляет его сам) — репозиторий,
+    // созданный «Use this template», публикует образ в свою орг без правок
+    // build.gradle. Локально (env нет) — координаты demo-service.
+    image = 'gitea.mentee-power.ru/' + (System.getenv('GITHUB_REPOSITORY') ?: 'mentee-power/demo-service')
     tags = [project.version.toString()]
     auth {
       username = (project.findProperty('giteaUser') ?: System.getenv('REGISTRY_USER') ?: '').toString()

@@ -82,13 +82,14 @@ jobs:
       - id: prep
         uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v1
         with:
-          service-name: demo-service
+          service-name: ${{ github.event.repository.name }}
+          registry-org: ${{ github.repository_owner }}
           registry-user: ${{ secrets.REGISTRY_USER }}
           registry-token: ${{ secrets.REGISTRY_TOKEN }}
           image-tag: ${{ needs.image.outputs.image-tag }}
       - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-tag@v1
         with:
-          service: demo-service
+          service: ${{ github.event.repository.name }}
           tag: ${{ steps.prep.outputs.tag }}
           env: ${{ steps.prep.outputs.stage }}
           token: ${{ secrets.REGISTRY_TOKEN }}
