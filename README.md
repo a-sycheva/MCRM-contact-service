@@ -261,7 +261,7 @@ config/mcrm/demo/demo-service/application.yml
 
 Ключи, которые должны быть в Consul:
 - `demo.db.host`, `demo.db.port`, `demo.db.name`, `demo.db.username` — параметры БД
-- `demo.keycloak.issuer-uri` — issuer URL Keycloak (напр., `https://keycloak/realms/mcrm`)
+- `demo.keycloak.issuer-uri` — issuer URL Keycloak (`https://auth.mentee-power.ru/realms/demo`)
 
 Consul подключается через переменные окружения:
 ```
@@ -271,22 +271,34 @@ SPRING_CLOUD_CONSUL_PORT=8500
 
 ### Vault — секреты
 
-Секреты приходят из Vault. Для demo-стенда сервис читает путь `secret/mcrm/demo`:
-```
-secret/mcrm/demo  →  ключи:
-  demo.db.password               — пароль БД
-  demo.keycloak.client-secret    — секрет OAuth2-клиента
-  spring.cloud.consul.token      — ACL-токен Consul
-```
+Секреты demo-стенда лежат в Vault (KV v2), путь **`secret/mcrm/demo`**. Сервис
+читает оттуда параметры на старте (`spring.config.import: vault://secret/mcrm/demo`).
 
-Внутри кластера сервис ходит в Vault по приватному адресу — дефолт прописан
-в `application.yaml` (`http://10.16.0.4:8200`) и переопределяется переменной окружения:
-```
-SPRING_CLOUD_VAULT_URI=http://10.16.0.4:8200
-SPRING_CLOUD_VAULT_TOKEN=<hvs.xxxx>
-```
+| Ключ | Что это |
+|---|---|
+| `demo.db.password` | пароль БД `demo_db` |
+| `demo.keycloak.client-secret` | секрет конфиденциального OAuth2-клиента `demo-gateway` |
+| `spring.cloud.consul.token` | ACL-токен Consul для чтения Consul KV |
+| `demo.keycloak.username` | логин тестового пользователя Keycloak (`demo-user`) |
+| `demo.keycloak.password` | пароль тестового пользователя |
 
-Публичный UI Vault для людей (из браузера) — `https://vault.data.mentee-power.ru`.
+`demo.keycloak.username` / `demo.keycloak.password` нужны человеку, а не сервису:
+ими получают JWT-токен, чтобы дёргать это API через gateway (curl, Postman, Swagger).
+Полная инструкция — раздел [«Получение токена для тестирования API»](https://gitea.mentee-power.ru/mentee-power/demo-gateway#получение-токена-для-тестирования-api)
+в README demo-gateway.
+
+**Посмотреть и обновить из браузера** — Vault UI (вход по `X-Vault-Token`, токен
+выдаёт ментор):
+```
+https://vault.data.mentee-power.ru/ui/vault/secrets/secret/kv/mcrm%2Fdemo/details
+```
+Правка значения здесь подхватывается сервисом при следующем рестарте или по
+`POST /actuator/refresh`.
+
+Внутри кластера сервис ходит в Vault по приватному адресу — дефолт в
+`application.yaml` (`http://10.16.0.4:8200`); Vault-токен приходит из K8s Secret
+`vault-token` как `SPRING_CLOUD_VAULT_TOKEN` — это единственный внешний секрет,
+всё остальное сервис достаёт уже из Vault.
 
 ### Keycloak — аутентификация (JWT)
 
@@ -294,7 +306,7 @@ SPRING_CLOUD_VAULT_TOKEN=<hvs.xxxx>
 Spring Security проверяет подпись через `issuer-uri` — запрашивает публичные ключи Keycloak
 автоматически (JWKS endpoint).
 
-Настройка в Consul: `demo.keycloak.issuer-uri=https://keycloak.mentee-power.ru/realms/mcrm`
+Настройка в Consul: `demo.keycloak.issuer-uri=https://auth.mentee-power.ru/realms/demo`
 
 В тестах JWT мокируется через `SecurityMockMvcRequestPostProcessors.jwt()` — настоящий
 Keycloak не нужен.
