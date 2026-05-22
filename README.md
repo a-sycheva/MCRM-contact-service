@@ -13,12 +13,13 @@
 1. [Стек](#стек)
 2. [Гексагональная архитектура](#гексагональная-архитектура)
 3. [REST API](#rest-api)
-4. [Liquibase — управление схемой БД](#liquibase)
-5. [Интеграции](#интеграции)
-6. [Локальный запуск](#локальный-запуск)
-7. [Тесты](#тесты)
-8. [CI/CD](#cicd)
-9. [Как создать свой сервис на основе эталона](#как-создать-свой-сервис-на-основе-эталона)
+4. [Доступ через gateway](#доступ-через-gateway)
+5. [Liquibase — управление схемой БД](#liquibase)
+6. [Интеграции](#интеграции)
+7. [Локальный запуск](#локальный-запуск)
+8. [Тесты](#тесты)
+9. [CI/CD](#cicd)
+10. [Как создать свой сервис на основе эталона](#как-создать-свой-сервис-на-основе-эталона)
 
 ---
 
@@ -26,7 +27,7 @@
 
 | Компонент           | Версия / значение                                         |
 |---------------------|-----------------------------------------------------------|
-| Java                | 25 (Eclipse Temurin)                                      |
+| Java                | 21 LTS (Eclipse Temurin)                                  |
 | Spring Boot         | 3.5.8                                                     |
 | Spring Cloud        | 2025.0.2 (Northfields)                                    |
 | PostgreSQL          | 16 (Beget Managed PG в prod, Testcontainers в тестах)    |
@@ -60,31 +61,39 @@ ru.mentee.power.crm.demo/
 │
 ├── usecase/                              ← Слой 2: БИЗНЕС-ЛОГИКА (зависит только от domain)
 │   ├── port/
-│   │   ├── in/                           ← Входные порты (интерфейсы use case)
+│   │   ├── input/                        ← ВХОДЯЩИЕ порты (интерфейсы use case + команды)
 │   │   │   ├── CreatePersonUseCase.java
 │   │   │   ├── CreatePersonCommand.java
 │   │   │   └── GetPersonUseCase.java
-│   │   └── out/                          ← Выходные порты (абстракции хранилища)
-│   │       └── PersonRepositoryPort.java
+│   │   └── output/                       ← ИСХОДЯЩИЕ порты (абстракции инфраструктуры)
+│   │       ├── PersonRepositoryPort.java       ← абстракция хранилища
+│   │       └── PersonEventPublisherPort.java   ← абстракция публикации событий
 │   └── service/                          ← Реализации use case
 │       ├── CreatePersonService.java
 │       └── GetPersonService.java
 │
 ├── adapter/                              ← Слой 3: АДАПТЕРЫ (зависят от usecase через порты)
-│   ├── in/rest/                          ← Driving-адаптер: HTTP → use case
+│   ├── input/rest/                       ← Driving-адаптер: HTTP → use case
 │   │   ├── PersonRestController.java
 │   │   ├── RestExceptionHandler.java     ← @RestControllerAdvice → RFC 7807 ProblemDetail
 │   │   └── dto/
 │   │       ├── CreatePersonRequest.java  ← Bean Validation аннотации только здесь
 │   │       └── PersonResponse.java
-│   └── out/persistence/                  ← Driven-адаптер: use case → JPA → PostgreSQL
-│       ├── PersonPersistenceAdapter.java ← implements PersonRepositoryPort
-│       ├── PersonEntity.java             ← @Entity только здесь
-│       └── PersonJpaRepository.java      ← Spring Data JPA только здесь
+│   ├── input/messaging/                  ← Driving-адаптер: Kafka → use case
+│   │   └── PersonEventKafkaListener.java
+│   ├── output/persistence/               ← Driven-адаптер: use case → JPA → PostgreSQL
+│   │   ├── PersonPersistenceAdapter.java ← implements PersonRepositoryPort
+│   │   ├── PersonEntity.java             ← @Entity только здесь
+│   │   └── PersonJpaRepository.java      ← Spring Data JPA только здесь
+│   └── output/messaging/                 ← Driven-адаптер: use case → Kafka
+│       ├── KafkaPersonEventPublisher.java    ← implements PersonEventPublisherPort
+│       └── NoOpPersonEventPublisher.java     ← заглушка, если Kafka выключена
 │
 └── config/                               ← Spring-конфигурация
     ├── CorrelationIdFilter.java          ← X-Correlation-Id header + MDC
-    └── SecurityConfig.java              ← OAuth2 Resource Server (JWT)
+    ├── KafkaConfig.java                  ← бины Kafka (активны при crm.kafka.enabled)
+    ├── OpenApiConfig.java                ← springdoc / Swagger UI
+    └── SecurityConfig.java               ← OAuth2 Resource Server (JWT)
 ```
 
 ### Роль каждого слоя
@@ -93,17 +102,23 @@ ru.mentee.power.crm.demo/
 Никаких аннотаций Spring, JPA, Jakarta. Если бизнес-правило изменилось — меняется только
 этот слой.
 
-**`usecase/`** — оркестрация бизнес-логики. Сервисы реализуют входные порты и вызывают
-выходные. Они не знают, пришёл ли запрос по HTTP или из Kafka, хранятся ли данные в PostgreSQL
-или MongoDB. Замена БД = замена адаптера, use case не трогаем.
+**`usecase/`** — оркестрация бизнес-логики. Сервисы реализуют входящие порты
+(`port/input/`) и вызывают исходящие (`port/output/`). Они не знают, пришёл ли запрос
+по HTTP или из Kafka, хранятся ли данные в PostgreSQL или MongoDB. Замена БД = замена
+адаптера, use case не трогаем.
 
-**`adapter/in/rest/`** — HTTP-фасад. Принимает JSON, валидирует, конвертирует в команды,
+**`adapter/input/rest/`** — HTTP-фасад. Принимает JSON, валидирует, конвертирует в команды,
 вызывает use case, конвертирует результат в DTO ответа. Ошибки транслирует в RFC 7807 через
 `RestExceptionHandler`.
 
-**`adapter/out/persistence/`** — JPA-реализация `PersonRepositoryPort`. Здесь единственное
+**`adapter/input/messaging/`** — Kafka-фасад. Слушает входящие события и вызывает use case.
+
+**`adapter/output/persistence/`** — JPA-реализация `PersonRepositoryPort`. Здесь единственное
 место в проекте с `@Entity`, Spring Data JPA и SQL-запросами. Маппинг между `Person`
 (доменная модель) и `PersonEntity` (JPA) — ответственность этого адаптера.
+
+**`adapter/output/messaging/`** — реализация `PersonEventPublisherPort`: публикация доменных
+событий в Kafka (`KafkaPersonEventPublisher`) либо no-op-заглушка, когда Kafka выключена.
 
 **`config/`** — Spring-бины, которые не относятся к бизнес-логике: фильтры, security,
 OpenTelemetry, специфика конфигурации среды.
@@ -177,6 +192,32 @@ OpenTelemetry, специфика конфигурации среды.
 
 ---
 
+## Доступ через gateway
+
+demo-service — внутренний сервис типа `ClusterIP` (`expose: false`). Наружу он **не
+публикуется** и собственного Ingress не имеет. Единственная точка входа стенда —
+demo-gateway: он владеет хостом `demo.dev.k8s.mentee-power.ru` целиком и адресует
+demo-service по префиксу-имени `/demo-service/`.
+
+Карта demo-стенда (внешний URL → что доходит до сервиса):
+
+```
+https://demo.dev.k8s.mentee-power.ru/actuator/**                       → actuator САМОГО gateway
+https://demo.dev.k8s.mentee-power.ru/demo-service/api/v1/**             → demo-service, бизнес-API
+https://demo.dev.k8s.mentee-power.ru/demo-service/swagger-ui/index.html → demo-service, Swagger UI
+https://demo.dev.k8s.mentee-power.ru/demo-service/v3/api-docs           → demo-service, OpenAPI
+https://demo.dev.k8s.mentee-power.ru/demo-service/actuator/**           → demo-service, actuator
+```
+
+Gateway снимает сегмент `/demo-service` фильтром `StripPrefix=1`, прокидывает JWT
+вошедшего пользователя фильтром `TokenRelay` и проставляет `X-Forwarded-Host/Proto/Prefix`
+— по ним springdoc строит корректные URL Swagger UI и OpenAPI за префиксом.
+
+Когда команда копирует шаблон: её gateway владеет хостом `<team>.dev.k8s.mentee-power.ru`,
+каждый сервис команды доступен под своим префиксом `/<имя-сервиса>/`.
+
+---
+
 ## Liquibase
 
 Схема БД управляется Liquibase (YAML-формат). Hibernate только проверяет соответствие
@@ -204,10 +245,18 @@ OpenTelemetry, специфика конфигурации среды.
 
 ### Consul — источник конфигурации
 
-demo-service читает конфигурацию из Consul KV:
+demo-service читает конфигурацию из Consul KV. Spring Cloud Consul Config матчит ключ
+по имени сервиса (`spring.application.name`); префикс задаётся настройкой
+`spring.cloud.consul.config.prefix: config/<team>/dev`. Итоговая раскладка ключа:
 
 ```
-config/mcrm/demo/application.yml
+config/<team>/dev/<spring.application.name>/application.yml
+```
+
+Для demo-стенда namespace команды = `mcrm/demo`, имя сервиса = `demo-service`:
+
+```
+config/mcrm/demo/demo-service/application.yml
 ```
 
 Ключи, которые должны быть в Consul:
@@ -222,16 +271,22 @@ SPRING_CLOUD_CONSUL_PORT=8500
 
 ### Vault — секреты
 
-Пароль БД приходит из Vault. Сервис читает:
+Секреты приходят из Vault. Для demo-стенда сервис читает путь `secret/mcrm/demo`:
 ```
-secret/mcrm/demo  →  ключ demo.db.password
+secret/mcrm/demo  →  ключи:
+  demo.db.password               — пароль БД
+  demo.keycloak.client-secret    — секрет OAuth2-клиента
+  spring.cloud.consul.token      — ACL-токен Consul
 ```
 
-Vault подключается через:
+Внутри кластера сервис ходит в Vault по приватному адресу — дефолт прописан
+в `application.yaml` (`http://10.16.0.4:8200`) и переопределяется переменной окружения:
 ```
-SPRING_CLOUD_VAULT_URI=http://vault.mentee-power.ru:8200
+SPRING_CLOUD_VAULT_URI=http://10.16.0.4:8200
 SPRING_CLOUD_VAULT_TOKEN=<hvs.xxxx>
 ```
+
+Публичный UI Vault для людей (из браузера) — `https://vault.data.mentee-power.ru`.
 
 ### Keycloak — аутентификация (JWT)
 
@@ -289,12 +344,9 @@ curl http://localhost:8080/actuator/health
 ```bash
 ./gradlew spotlessApply   # автоформатирование (Google Java Style)
 ./gradlew spotlessCheck   # проверка форматирования
-./gradlew spotbugsMain    # SpotBugs (запускать на JDK 21!)
-./gradlew pmdMain         # PMD (работает на JDK 25)
+./gradlew spotbugsMain    # SpotBugs (статический анализ байткода)
+./gradlew pmdMain         # PMD (статический анализ исходников)
 ```
-
-> **Внимание:** SpotBugs не поддерживает байткод JDK 25 (BCEL 6.10 знает только Java 24).
-> Запускай `spotbugsMain` на JDK 21. В CI стадия `quality` тоже использует JDK 21.
 
 ---
 
@@ -370,12 +422,13 @@ CI реализован в `.gitea/workflows/ci.yaml`. Все стадии ис�
 
 5. В CI (`ci.yaml`) ничего менять не нужно — он параметризован через `github.repository`.
 
-6. Добавь своему сервису конфигурацию в Consul KV:
+6. Добавь своему сервису конфигурацию в Consul KV. Namespace = название твоей
+   команды (`<team>`), не `mcrm` — у каждой команды свой:
    ```
-   config/mcrm/<твой-сервис>/application.yml
+   config/<team>/dev/<имя-сервиса>/application.yml
    ```
 
 7. Добавь секреты в Vault:
    ```
-   secret/mcrm/<твой-сервис>
+   secret/<team>/dev/<контекст>
    ```
