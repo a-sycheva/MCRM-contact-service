@@ -273,8 +273,8 @@ demo-service решает это паттерном **Transactional Outbox** —
 
 Доставка реальная и зависит от флага `crm.kafka.enabled`:
 
-- **на стенде** (`crm.kafka.enabled=true`, флаг в Consul) активен `KafkaOutboxDispatcher` —
-  событие действительно уходит в топик Kafka `demo.dev.person-events`;
+- **на стенде** (`crm.kafka.enabled=true` в `application.yaml`) активен `KafkaOutboxDispatcher`
+  — событие действительно уходит в топик Kafka `demo.dev.person-events`;
 - **при локальной разработке** без брокера (`crm.kafka.enabled=false`) активен
   `LoggingOutboxDispatcher` — событие в брокер не отправляется, факт пишется в лог. Это
   режим разработки, а не продакшн-заглушка.
@@ -381,9 +381,10 @@ MANAGEMENT_OTLP_TRACING_ENDPOINT=http://jaeger.observability.svc.cluster.local:4
 
 ### Kafka — события (демо)
 
-Работа с Kafka спрятана за флагом `crm.kafka.enabled`. **На стенде Kafka включена**
-(`crm.kafka.enabled=true` в Consul KV) — интеграция рабочая, не заглушка. Локально и в
-тестах флаг по умолчанию `false`: Kafka-бины не создаются, брокер не нужен.
+Работа с Kafka управляется флагом `crm.kafka.enabled`. demo-service — эталон работы с
+Kafka, поэтому в `application.yaml` флаг задан явно `true`: **на стенде Kafka включена**,
+интеграция рабочая, не заглушка. Профили `test` и `local` переопределяют флаг на `false`
+(`application-test.yaml` / `application-local.yaml`) — там брокера нет, Kafka-бины не создаются.
 
 - **Исходящие** события идут через Transactional Outbox (раздел «Доставка событий»
   выше). На стенде `OutboxRelay` **реально отправляет** недоставленные строки `outbox`
@@ -402,8 +403,7 @@ MANAGEMENT_OTLP_TRACING_ENDPOINT=http://jaeger.observability.svc.cluster.local:4
 перед отправкой. Результат — один трейс в Jaeger от POST-запроса до Kafka-консьюмера,
 проходящий сквозь асинхронный outbox.
 
-На стенде флаг включается через Consul KV или переменную `CRM_KAFKA_ENABLED`. Подробно
-про Kafka на DevStand — [onboarding/08-kafka.md](https://gitea.mentee-power.ru/mentee-power/onboarding/src/branch/master/08-kafka.md).
+Подробно про Kafka на DevStand — [onboarding/08-kafka.md](https://gitea.mentee-power.ru/mentee-power/onboarding/src/branch/master/08-kafka.md).
 
 #### Проверка end-to-end
 
