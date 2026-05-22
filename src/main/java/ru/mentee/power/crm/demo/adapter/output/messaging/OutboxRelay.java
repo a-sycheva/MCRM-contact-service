@@ -19,9 +19,13 @@ import ru.mentee.power.crm.demo.adapter.output.persistence.OutboxJpaRepository;
  * запись атомарна с бизнес-данными (гарантия сохранности), доставка — асинхронна и идемпотентно
  * повторяется на следующем цикле, если упала.
  *
- * <p>Сейчас «доставка» — это лог: Kafka в demo выключена ({@code crm.kafka.enabled=false}). В
- * модуле Kafka здесь появится реальная отправка в топик; механика поллера и гарантия outbox при
- * этом не меняются.
+ * <p>Доставка реальная: её делает {@link OutboxDispatcher}. На стенде ({@code
+ * crm.kafka.enabled=true}) это {@link KafkaOutboxDispatcher} — событие уходит в топик Kafka; при
+ * локальной разработке без брокера — {@link LoggingOutboxDispatcher}.
+ *
+ * <p>Трейс не обрывается на асинхронной границе: каждое событие несёт W3C-traceparent исходного
+ * запроса (колонка {@code outbox.trace_parent}), {@link OutboxTracePropagation} восстанавливает по
+ * нему трейс — Kafka-отправка из relay идёт тем же трейсом, что и POST-запрос, записавший событие.
  */
 @Component
 public class OutboxRelay {
@@ -32,9 +36,16 @@ public class OutboxRelay {
   private static final int BATCH_SIZE = 100;
 
   private final OutboxJpaRepository outbox;
+  private final OutboxDispatcher dispatcher;
+  private final OutboxTracePropagation tracePropagation;
 
-  public OutboxRelay(OutboxJpaRepository outbox) {
+  public OutboxRelay(
+      OutboxJpaRepository outbox,
+      OutboxDispatcher dispatcher,
+      OutboxTracePropagation tracePropagation) {
     this.outbox = outbox;
+    this.dispatcher = dispatcher;
+    this.tracePropagation = tracePropagation;
   }
 
   /**
@@ -50,14 +61,15 @@ public class OutboxRelay {
     }
     Instant now = Instant.now();
     for (OutboxEntity event : pending) {
-      // Доставка во внешний брокер. Сейчас — лог; событие УЖЕ durable в outbox,
-      // поэтому при сбое доставки оно не теряется — повторится на следующем цикле.
-      log.info(
-          "outbox → доставлено: {} aggregate={} (event-id={})",
-          event.getEventType(),
-          event.getAggregateId(),
-          event.getId());
-      event.markPublished(now);
+      // Восстанавливаем трейс исходного запроса: доставка и отметка publishedAt
+      // выполняются дочерним span'ом того же трейса, что POST → запись в outbox.
+      // Событие УЖЕ durable в outbox — при сбое доставки оно повторится на следующем цикле.
+      tracePropagation.runWithRestoredTrace(
+          event.getTraceParent(),
+          () -> {
+            dispatcher.dispatch(event);
+            event.markPublished(now);
+          });
     }
     log.info("outbox-relay: доставлено событий за цикл — {}", pending.size());
   }

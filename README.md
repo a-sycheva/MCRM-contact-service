@@ -87,7 +87,11 @@ ru.mentee.power.crm.demo/
 │   │   └── OutboxJpaRepository.java      ← выборка недоставленных событий
 │   └── output/messaging/                 ← Driven-адаптер: публикация событий
 │       ├── OutboxPersonEventPublisher.java ← implements PersonEventPublisherPort (пишет в outbox)
-│       └── OutboxRelay.java                ← @Scheduled-поллер: доставка из outbox
+│       ├── OutboxRelay.java                ← @Scheduled-поллер: доставка из outbox
+│       ├── OutboxDispatcher.java           ← абстракция доставки одного события
+│       ├── KafkaOutboxDispatcher.java      ← реальная отправка в Kafka (crm.kafka.enabled=true)
+│       ├── LoggingOutboxDispatcher.java    ← локальный режим без брокера (crm.kafka.enabled=false)
+│       └── OutboxTracePropagation.java     ← перенос трейс-контекста через границу outbox
 │
 └── config/                               ← Spring-конфигурация
     ├── CorrelationIdFilter.java          ← X-Correlation-Id header + MDC
@@ -264,11 +268,33 @@ demo-service решает это паттерном **Transactional Outbox** —
    это `OutboxPersonEventPublisher` — реализация выходного порта `PersonEventPublisherPort`.
 2. **Доставка (асинхронно).** `OutboxRelay` — `@Scheduled`-поллер — отдельно вычитывает
    недоставленные строки `outbox` (`published_at IS NULL`), доставляет во внешний брокер
-   и проставляет `published_at`. Сбой доставки не критичен: строка уйдёт на следующем
-   цикле (at-least-once). Интервал — `crm.outbox.poll-interval` (мс).
+   через `OutboxDispatcher` и проставляет `published_at`. Сбой доставки не критичен: строка
+   уйдёт на следующем цикле (at-least-once). Интервал — `crm.outbox.poll-interval` (мс).
 
-Сейчас Kafka в demo выключена (`crm.kafka.enabled=false`) — «доставка» это запись в лог;
-реальная отправка в топик появится в модуле Kafka, механика outbox при этом не изменится.
+Доставка реальная и зависит от флага `crm.kafka.enabled`:
+
+- **на стенде** (`crm.kafka.enabled=true`, флаг в Consul) активен `KafkaOutboxDispatcher` —
+  событие действительно уходит в топик Kafka `demo.dev.person-events`;
+- **при локальной разработке** без брокера (`crm.kafka.enabled=false`) активен
+  `LoggingOutboxDispatcher` — событие в брокер не отправляется, факт пишется в лог. Это
+  режим разработки, а не продакшн-заглушка.
+
+`@ConditionalOnProperty` на обеих реализациях взаимоисключающие — в контексте всегда ровно
+один бин `OutboxDispatcher`.
+
+### Сквозной трейсинг через outbox
+
+Запись события и его доставка идут в разных потоках (HTTP-поток против потока планировщика),
+поэтому трейс-контекст не переживает эту границу сам по себе. Чтобы трейс не обрывался:
+
+1. при записи события `OutboxPersonEventPublisher` сохраняет W3C-`traceparent` текущего
+   трейса в колонку `outbox.trace_parent` (через `OutboxTracePropagation.capture()`);
+2. `OutboxRelay` перед доставкой восстанавливает трейс из `trace_parent`
+   (`OutboxTracePropagation.runWithRestoredTrace(...)`) и выполняет отправку дочерним span'ом
+   этого трейса.
+
+В итоге в Jaeger один трейс связывает POST-запрос, `PersonService`, запись в outbox, цикл
+relay, Kafka-продьюсер и консьюмера — несмотря на асинхронный разрыв.
 
 ---
 
@@ -355,20 +381,48 @@ MANAGEMENT_OTLP_TRACING_ENDPOINT=http://jaeger.observability.svc.cluster.local:4
 
 ### Kafka — события (демо)
 
-Работа с Kafka спрятана за флагом `crm.kafka.enabled` (по умолчанию `false` —
-Kafka-бины не создаются, тесты и локальный запуск брокер не требуют):
+Работа с Kafka спрятана за флагом `crm.kafka.enabled`. **На стенде Kafka включена**
+(`crm.kafka.enabled=true` в Consul KV) — интеграция рабочая, не заглушка. Локально и в
+тестах флаг по умолчанию `false`: Kafka-бины не создаются, брокер не нужен.
 
 - **Исходящие** события идут через Transactional Outbox (раздел «Доставка событий»
-  выше). Отправка из таблицы `outbox` в топик Kafka — отдельный модуль курса; сейчас
-  `OutboxRelay` доставку логирует.
+  выше). На стенде `OutboxRelay` **реально отправляет** недоставленные строки `outbox`
+  в топик `demo.dev.person-events` через `KafkaOutboxDispatcher`. При локальной
+  разработке без брокера активен `LoggingOutboxDispatcher` — событие в Kafka не уходит,
+  только логируется (режим разработки).
 - **Входящие** — `PersonEventKafkaListener` (`adapter/input/messaging`): демо-консьюмер
-  `@KafkaListener`. `traceId` продолжается из заголовков сообщения, поэтому цепочка
-  producer → consumer видна одним трейсом в Jaeger.
+  `@KafkaListener` читает события из того же топика. `traceId` продолжается из заголовков
+  сообщения, поэтому цепочка producer → consumer видна одним трейсом в Jaeger.
 - `KafkaConfig` (`config/`) создаёт топик при старте; схема имён топиков стенда —
   `<team>.<env>.<событие>`.
 
+**Сквозной трейсинг.** Запись события и его доставка идут в разных потоках. Чтобы трейс
+не обрывался на этой асинхронной границе, `traceparent` исходного трейса сохраняется в
+строку outbox (колонка `trace_parent`), а `OutboxRelay` восстанавливает по нему трейс
+перед отправкой. Результат — один трейс в Jaeger от POST-запроса до Kafka-консьюмера,
+проходящий сквозь асинхронный outbox.
+
 На стенде флаг включается через Consul KV или переменную `CRM_KAFKA_ENABLED`. Подробно
 про Kafka на DevStand — [onboarding/08-kafka.md](https://gitea.mentee-power.ru/mentee-power/onboarding/src/branch/master/08-kafka.md).
+
+#### Проверка end-to-end
+
+1. **Создай персону** — `POST /api/v1/persons` через gateway, с JWT-токеном Keycloak
+   (см. [«Доступ через gateway»](#доступ-через-gateway)). Запрос записывает персону и
+   строку события `PersonCreated` в `outbox` в одной транзакции.
+2. **Дождись relay.** В пределах poll-interval (`crm.outbox.poll-interval`, мс)
+   `OutboxRelay` выберет недоставленную строку и `KafkaOutboxDispatcher` отправит событие
+   в топик `demo.dev.person-events`.
+3. **Проверь приём.** `PersonEventKafkaListener` залогирует полученное сообщение
+   (`Получено событие person: key=… value=…`).
+4. **Посмотри трейс в Jaeger** — `https://jaeger.k8s.mentee-power.ru`. Должен быть **один**
+   трейс, проходящий через всю цепочку: POST → `PersonService` → запись в outbox → цикл
+   relay → Kafka-продьюсер → консьюмер.
+5. **Посмотри логи этого трейса** в Grafana / Loki — `https://grafana.k8s.mentee-power.ru`.
+   В каждой строке лога есть поле `traceID=…`; derived field в Loki по нему ведёт прямо
+   в соответствующий трейс Jaeger.
+
+Прогоны CI demo-service — [вкладка Actions](https://gitea.mentee-power.ru/mentee-power/demo-service/actions).
 
 ---
 

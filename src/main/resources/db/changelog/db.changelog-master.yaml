@@ -3,3 +3,5 @@ databaseChangeLog:
       file: db/changelog/demo-service-1-initial.sql
   - include:
       file: db/changelog/demo-service-2-outbox.sql
+  - include:
+      file: db/changelog/demo-service-3-outbox-traceparent.sql

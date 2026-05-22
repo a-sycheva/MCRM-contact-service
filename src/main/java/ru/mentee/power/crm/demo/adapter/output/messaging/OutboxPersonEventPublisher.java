@@ -26,13 +26,18 @@ public class OutboxPersonEventPublisher implements PersonEventPublisherPort {
   private static final String EVENT_TYPE = "PersonCreated";
 
   private final OutboxJpaRepository outbox;
+  private final OutboxTracePropagation tracePropagation;
 
-  public OutboxPersonEventPublisher(OutboxJpaRepository outbox) {
+  public OutboxPersonEventPublisher(
+      OutboxJpaRepository outbox, OutboxTracePropagation tracePropagation) {
     this.outbox = outbox;
+    this.tracePropagation = tracePropagation;
   }
 
   @Override
   public void personCreated(UUID personId) {
+    // Фиксируем трейс-контекст текущего запроса в строке outbox: доставка событием
+    // в брокер пойдёт асинхронно, в другом потоке — relay восстановит трейс по этой строке.
     outbox.save(
         new OutboxEntity(
             UUID.randomUUID(),
@@ -40,6 +45,7 @@ public class OutboxPersonEventPublisher implements PersonEventPublisherPort {
             personId,
             EVENT_TYPE,
             "{\"personId\":\"" + personId + "\"}",
-            Instant.now()));
+            Instant.now(),
+            tracePropagation.capture()));
   }
 }
