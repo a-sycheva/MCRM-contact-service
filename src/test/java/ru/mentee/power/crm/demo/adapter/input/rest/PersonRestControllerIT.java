@@ -7,12 +7,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.data.domain.Limit;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -21,6 +23,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import ru.mentee.power.crm.demo.adapter.output.persistence.OutboxEntity;
+import ru.mentee.power.crm.demo.adapter.output.persistence.OutboxJpaRepository;
 
 /**
  * Интеграционный тест REST API персон.
@@ -56,6 +60,8 @@ class PersonRestControllerIT {
   }
 
   @Autowired private MockMvc mockMvc;
+
+  @Autowired private OutboxJpaRepository outboxRepository;
 
   @Test
   @DisplayName("POST /api/v1/persons → 201 Created + тело с id")
@@ -155,5 +161,28 @@ class PersonRestControllerIT {
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.status").value(404))
         .andExpect(jsonPath("$.title").value("Персона не найдена"));
+  }
+
+  @Test
+  @DisplayName("POST /api/v1/persons → событие PersonCreated записано в outbox")
+  void createPerson_shouldWriteOutboxEvent() throws Exception {
+    mockMvc
+        .perform(
+            post("/api/v1/persons")
+                .with(jwt())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    """
+                    {
+                      "fullName": "Аутбокс Тест",
+                      "email": "outbox-event@example.com"
+                    }
+                    """))
+        .andExpect(status().isCreated());
+
+    // Событие записано в той же транзакции, что и персона. Relay в тестах
+    // отключён большим poll-interval — строка остаётся недоставленной.
+    List<OutboxEntity> events = outboxRepository.findUnpublished(Limit.of(50));
+    assertThat(events).anyMatch(e -> "PersonCreated".equals(e.getEventType()));
   }
 }
