@@ -231,8 +231,9 @@ Gateway снимает сегмент `/demo-service` фильтром `StripPre
 Файлы:
 - `src/main/resources/db/changelog/db.changelog-master.yaml` — мастер-changelog
   (YAML): только список `include` дочерних changelog'ов, без DDL;
-- `src/main/resources/db/changelog/demo-service-1-initial.sql` — сами changeset'ы в
-  формате **Liquibase formatted SQL**: DDL пишется обычным SQL.
+- `src/main/resources/db/changelog/demo-service-*.sql` — changeset'ы в формате
+  **Liquibase formatted SQL** (`-1-initial`, `-2-outbox`, `-3-outbox-traceparent`):
+  DDL пишется обычным SQL.
 
 Мастер — YAML (удобно для дерева `include`), а changeset'ы со схемой — SQL: DDL виден
 как есть, без YAML-обёртки над `createTable`/`addColumn`. Идентичность changeset'а —
@@ -320,9 +321,10 @@ config/mcrm/demo/demo-service/application.yml
 - `demo.db.host`, `demo.db.port`, `demo.db.name`, `demo.db.username` — параметры БД
 - `demo.keycloak.issuer-uri` — issuer URL Keycloak (`https://auth.mentee-power.ru/realms/demo`)
 
-Consul подключается через переменные окружения:
+Consul подключается через переменные окружения (в кластере чарт инъектит
+приватный IP data-host):
 ```
-SPRING_CLOUD_CONSUL_HOST=consul.mentee-power.ru
+SPRING_CLOUD_CONSUL_HOST=10.16.0.4
 SPRING_CLOUD_CONSUL_PORT=8500
 ```
 
@@ -503,7 +505,7 @@ CI реализован в `.gitea/workflows/ci.yaml` — тонкий вызо�
 | compile           | не ветка `test`        | Компиляция без тестов               |
 | test              | не ветка `test`        | Unit + интеграционные тесты         |
 | quality           | не ветка `test`        | SpotBugs + PMD                      |
-| image             | `develop` / тег `v*`   | Jib push образа в Gitea Registry    |
+| image             | `develop` / `workflow_dispatch` | Jib push образа в Gitea Registry |
 | deploy            | `develop` / `test`     | Обновление тега в `helm-values`     |
 | promote-to-master | ветка `test`           | Сдвиг `master` на релизный коммит   |
 
@@ -516,12 +518,13 @@ CI реализован в `.gitea/workflows/ci.yaml` — тонкий вызо�
 
 | Ветка / событие                  | Тег образа                          | Пример                     |
 |-----------------------------------|-------------------------------------|----------------------------|
-| фича-ветка / `workflow_dispatch`  | `<VERSION>-<JIRA>.SNAPSHOT.<run>`    | `0.1.0-MCRM-5.SNAPSHOT.7`  |
-| `develop`                         | `<VERSION>-rc.<run>` (кандидат)      | `0.1.0-rc.23`              |
-| `test`                            | `<VERSION>` — релиз, `crane`-перетег rc-образа без пересборки | `0.1.0` |
+| фича-ветка / `workflow_dispatch`  | `<VERSION>-<JIRA>.SNAPSHOT.<run>`    | `1.0.0-MCRM-5.SNAPSHOT.7`  |
+| `develop`                         | `<VERSION>-rc.<run>` (кандидат)      | `1.0.0-rc.23`              |
+| `test`                            | `<VERSION>` — релиз, `crane`-перетег rc-образа без пересборки | `1.0.0` |
 
-Новый релиз = ручной бамп `VERSION` (напр. `0.1.0` → `0.2.0`). Мутабельный `latest` не
-используется — ArgoCD реагирует только на смену строки тега.
+Первый релиз — `1.0.0`; после релиза в `master` `VERSION` бампится на следующую
+(`1.1.0` / `1.0.1`). Мутабельный `latest` не используется — ArgoCD реагирует
+только на смену строки тега.
 
 **GitOps:** стадия `deploy` обновляет `.services["demo-service"].tag` в репо
 `mentee-power/helm-values`. ArgoCD видит изменение и раскатывает новый образ автоматически.
