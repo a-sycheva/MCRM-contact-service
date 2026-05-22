@@ -20,7 +20,12 @@ spring:
         jwt:
           # Для локального тестирования можно поднять Keycloak через docker-compose
           # или использовать профиль test с замокированным security
-          issuer-uri: http://localhost:8080/realms/mcrm
+          issuer-uri: http://localhost:8080/realms/demo
+
+# Локально брокера нет — Kafka выключена, активен LoggingOutboxDispatcher.
+crm:
+  kafka:
+    enabled: false
 
 # Локально — максимальная вероятность трейсинга
 management:
