@@ -134,6 +134,9 @@ logging:
 crm:
   kafka:
     enabled: ${CRM_KAFKA_ENABLED:false}
+  outbox:
+    # Интервал поллинга таблицы outbox релеем OutboxRelay, мс.
+    poll-interval: ${CRM_OUTBOX_POLL_INTERVAL:5000}
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Документ 2 — внешний config-import. Активен ТОЛЬКО при профиле `stand`, который
