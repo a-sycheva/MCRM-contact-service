@@ -48,6 +48,15 @@ public class OutboxEntity {
   @Column(name = "published_at")
   private Instant publishedAt;
 
+  /**
+   * W3C-traceparent трейс-контекста на момент записи события (например, трейса POST-запроса).
+   * Поллер {@code OutboxRelay} восстанавливает по нему трейс, чтобы асинхронная доставка в брокер
+   * шла тем же трейсом, что и исходный запрос. {@code null} — событие записано вне активного
+   * трейса.
+   */
+  @Column(name = "trace_parent", updatable = false)
+  private String traceParent;
+
   /** JPA требует конструктор без аргументов. */
   protected OutboxEntity() {}
 
@@ -57,13 +66,15 @@ public class OutboxEntity {
       UUID aggregateId,
       String eventType,
       String payload,
-      Instant createdAt) {
+      Instant createdAt,
+      String traceParent) {
     this.id = id;
     this.aggregateType = aggregateType;
     this.aggregateId = aggregateId;
     this.eventType = eventType;
     this.payload = payload;
     this.createdAt = createdAt;
+    this.traceParent = traceParent;
   }
 
   /** Помечает событие доставленным. Вызывается поллером после успешной отправки. */
@@ -97,5 +108,9 @@ public class OutboxEntity {
 
   public Instant getPublishedAt() {
     return publishedAt;
+  }
+
+  public String getTraceParent() {
+    return traceParent;
   }
 }

@@ -2,6 +2,7 @@ package ru.mentee.power.crm.demo.adapter.output.messaging;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
@@ -19,8 +20,12 @@ import ru.mentee.power.crm.demo.adapter.output.persistence.OutboxJpaRepository;
 /**
  * Unit-тест поллера {@link OutboxRelay}.
  *
- * <p>Репозиторий замокирован — проверяется только логика цикла доставки: недоставленные события
- * помечаются доставленными, пустая пачка не ломает цикл.
+ * <p>Репозиторий, диспетчер доставки и перенос трейс-контекста замокированы — проверяется только
+ * логика цикла: недоставленное событие реально передаётся в {@link OutboxDispatcher} и помечается
+ * доставленным, пустая пачка цикл не ломает.
+ *
+ * <p>{@code runWithRestoredTrace} замокирован {@code doAnswer}, который просто выполняет переданный
+ * {@code Runnable} — без подъёма реального Micrometer-трейсера в unit-тесте.
  */
 @ExtendWith(MockitoExtension.class)
 @DisplayName("OutboxRelay — unit-тесты поллера outbox")
@@ -28,18 +33,42 @@ class OutboxRelayTest {
 
   @Mock private OutboxJpaRepository outbox;
 
+  @Mock private OutboxDispatcher dispatcher;
+
+  @Mock private OutboxTracePropagation tracePropagation;
+
   @InjectMocks private OutboxRelay relay;
 
+  /** Заставляет мок {@code runWithRestoredTrace} выполнить переданное действие доставки. */
+  private void runActionDirectly() {
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              Runnable action = invocation.getArgument(1);
+              action.run();
+              return null;
+            })
+        .when(tracePropagation)
+        .runWithRestoredTrace(any(), any());
+  }
+
   @Test
-  @DisplayName("publishPending: недоставленное событие помечается доставленным")
-  void publishPending_marksPending() {
+  @DisplayName("publishPending: событие доставлено диспетчером и помечено доставленным")
+  void publishPending_dispatchesAndMarksPending() {
     OutboxEntity event =
         new OutboxEntity(
-            UUID.randomUUID(), "Person", UUID.randomUUID(), "PersonCreated", "{}", Instant.now());
+            UUID.randomUUID(),
+            "Person",
+            UUID.randomUUID(),
+            "PersonCreated",
+            "{}",
+            Instant.now(),
+            null);
     when(outbox.findUnpublished(any())).thenReturn(List.of(event));
+    runActionDirectly();
 
     relay.publishPending();
 
+    verify(dispatcher).dispatch(event);
     assertThat(event.getPublishedAt()).isNotNull();
   }
 
