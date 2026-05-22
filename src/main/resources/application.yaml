@@ -12,7 +12,7 @@ spring:
       host: ${SPRING_CLOUD_CONSUL_HOST:10.16.0.4}
       port: ${SPRING_CLOUD_CONSUL_PORT:8500}
       # ACL-токен Consul здесь НЕ хранится: Consul работает с default_policy=deny,
-      # токен — секрет. Он лежит в Vault (secret/mcrm/demo, ключ
+      # токен — секрет. Он лежит в Vault (secret/mcrm/demo/demo-service, ключ
       # spring.cloud.consul.token) и попадает в Environment vault://-импортом,
       # который идёт ПЕРЕД consul: (см. spring.config.import выше).
       config:
@@ -32,19 +32,19 @@ spring:
       uri: ${SPRING_CLOUD_VAULT_URI:http://10.16.0.4:8200}
       token: ${SPRING_CLOUD_VAULT_TOKEN:}
       kv:
-        # Секрет: secret/mcrm/demo — demo.db.password, spring.cloud.consul.token.
+        # Секрет сервиса: secret/mcrm/demo/demo-service. Ключи названы как
+        # Spring-property (spring.datasource.password, spring.cloud.consul.token,
+        # spring.kafka.properties.sasl.jaas.config) — ложатся в конфиг напрямую.
         backend: secret
 
-  # DataSource. Значения приходят извне: demo.db.* — из Consul KV
-  # (config/demo/application.yml), demo.db.password — из Vault.
-  # Placeholder-индирекция ${demo.db.host} здесь — ПРИЁМ ДЛЯ НАГЛЯДНОСТИ: видно,
-  # какая часть строки приходит из внешнего конфига. Это НЕ обязательно —
-  # config-import сливает property из Consul/Vault по их именам автоматически,
-  # поэтому в Consul KV можно было бы положить сразу готовый spring.datasource.url.
+  # DataSource. url / username ниже — дефолты; на стенде их перекрывает Consul
+  # (ключи spring.datasource.url, spring.datasource.username). password в
+  # application.yaml не задаётся вовсе — приходит только из Vault
+  # (secret/mcrm/demo/demo-service, ключ spring.datasource.password). Имена
+  # ключей внешнего конфига = имена Spring-property → ложатся напрямую, без ${}.
   datasource:
-    url: jdbc:postgresql://${demo.db.host:10.16.0.3}:${demo.db.port:5432}/${demo.db.name:demo_db}
-    username: ${demo.db.username:demo}
-    password: ${demo.db.password:}
+    url: jdbc:postgresql://10.16.0.3:5432/demo_db
+    username: demo
     hikari:
       maximum-pool-size: 10
 
@@ -76,9 +76,10 @@ spring:
       bundle: kafka-truststore
     properties:
       sasl.mechanism: SCRAM-SHA-512
-      sasl.jaas.config: >
-        org.apache.kafka.common.security.scram.ScramLoginModule required
-        username="${kafka.username:demo}" password="${kafka.password:}";
+      # sasl.jaas.config (SCRAM-логин и пароль) на стенде приходит из Vault —
+      # ключ spring.kafka.properties.sasl.jaas.config секрета
+      # secret/mcrm/demo/demo-service. Здесь не задаётся: Kafka активна только
+      # на стенде (crm.kafka.enabled), а там jaas всегда отдаёт Vault.
       ssl.endpoint.identification.algorithm: ""
     producer:
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
@@ -93,13 +94,14 @@ spring:
     listener:
       observation-enabled: true
 
-  # OAuth2 Resource Server: проверяет JWT-токены Keycloak.
-  # Issuer URI приходит из Consul (ключ demo.keycloak.issuer-uri).
+  # OAuth2 Resource Server: проверяет JWT-токены Keycloak. issuer-uri ниже —
+  # дефолт; на стенде его перекрывает Consul-ключ
+  # spring.security.oauth2.resourceserver.jwt.issuer-uri.
   security:
     oauth2:
       resourceserver:
         jwt:
-          issuer-uri: ${demo.keycloak.issuer-uri:https://auth.mentee-power.ru/realms/demo}
+          issuer-uri: https://auth.mentee-power.ru/realms/demo
 
 server:
   port: 8080
@@ -151,15 +153,14 @@ crm:
 # deny). БЕЗ "optional:" — на стенде конфигурация обязательна: недоступность
 # Vault/Consul = fail-fast с явной ошибкой, а не тихий откат на дефолты.
 #
-# Путь Vault указан ЯВНО (vault://secret/mcrm/demo) — секрет стенда лежит там
-# (demo.db.password, spring.cloud.consul.token). Голый vault:// заставил бы
-# Spring Cloud Vault перебирать конвенционные пути secret/<app-name>/<profile>
-# (secret/demo-service, secret/demo-service/stand) — их нет в политике токена,
-# и в логах появлялся бы 403 на каждый.
+# Путь Vault указан ЯВНО (vault://secret/mcrm/demo/demo-service) — секрет
+# сервиса лежит там. Голый vault:// заставил бы Spring Cloud Vault перебирать
+# конвенционные пути secret/<app-name>/<profile> (secret/demo-service,
+# secret/demo-service/stand) — их нет в политике токена, 403 в логах на каждый.
 # ─────────────────────────────────────────────────────────────────────────────
 ---
 spring:
   config:
     activate:
       on-profile: stand
-    import: "vault://secret/mcrm/demo,consul:"
+    import: "vault://secret/mcrm/demo/demo-service,consul:"
