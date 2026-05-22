@@ -28,3 +28,9 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: http://localhost/realms/test
+
+# Поллер outbox: в тестах интервал заведомо больше длительности теста — relay
+# не успевает сработать, и тест детерминированно видит недоставленную строку.
+crm:
+  outbox:
+    poll-interval: 3600000

@@ -82,10 +82,12 @@ ru.mentee.power.crm.demo/
 │   ├── output/persistence/               ← Driven-адаптер: use case → JPA → PostgreSQL
 │   │   ├── PersonPersistenceAdapter.java ← implements PersonRepositoryPort
 │   │   ├── PersonEntity.java             ← @Entity только здесь
-│   │   └── PersonJpaRepository.java      ← Spring Data JPA только здесь
-│   └── output/messaging/                 ← Driven-адаптер: use case → Kafka
-│       ├── KafkaPersonEventPublisher.java    ← implements PersonEventPublisherPort
-│       └── NoOpPersonEventPublisher.java     ← заглушка, если Kafka выключена
+│   │   ├── PersonJpaRepository.java      ← Spring Data JPA только здесь
+│   │   ├── OutboxEntity.java             ← @Entity строки таблицы outbox
+│   │   └── OutboxJpaRepository.java      ← выборка недоставленных событий
+│   └── output/messaging/                 ← Driven-адаптер: публикация событий
+│       ├── OutboxPersonEventPublisher.java ← implements PersonEventPublisherPort (пишет в outbox)
+│       └── OutboxRelay.java                ← @Scheduled-поллер: доставка из outbox
 │
 └── config/                               ← Spring-конфигурация
     ├── CorrelationIdFilter.java          ← X-Correlation-Id header + MDC
@@ -245,6 +247,30 @@ Gateway снимает сегмент `/demo-service` фильтром `StripPre
 
 ---
 
+## Доставка событий — transactional outbox
+
+При создании персоны сервис публикует доменное событие `PersonCreated`. Наивный путь —
+«сохранить персону в БД, потом отправить в брокер» — **гарантий не даёт**: БД и брокер
+это две разные системы, одной транзакции на обе не существует. Упадёт отправка после
+коммита БД — событие потеряно; упадёт коммит после отправки — ушло событие о данных,
+которых нет.
+
+demo-service решает это паттерном **Transactional Outbox** — в две фазы:
+
+1. **Запись (атомарно).** `PersonService.create` — метод `@Transactional` — сохраняет
+   персону **и** строку события в таблицу `outbox` в одной транзакции: коммитятся
+   вместе или откатываются вместе, событие не теряется и не опережает данные. Делает
+   это `OutboxPersonEventPublisher` — реализация выходного порта `PersonEventPublisherPort`.
+2. **Доставка (асинхронно).** `OutboxRelay` — `@Scheduled`-поллер — отдельно вычитывает
+   недоставленные строки `outbox` (`published_at IS NULL`), доставляет во внешний брокер
+   и проставляет `published_at`. Сбой доставки не критичен: строка уйдёт на следующем
+   цикле (at-least-once). Интервал — `crm.outbox.poll-interval` (мс).
+
+Сейчас Kafka в demo выключена (`crm.kafka.enabled=false`) — «доставка» это запись в лог;
+реальная отправка в топик появится в модуле Kafka, механика outbox при этом не изменится.
+
+---
+
 ## Интеграции
 
 ### Consul — источник конфигурации
@@ -388,23 +414,26 @@ curl http://localhost:8080/actuator/health
 JWT мокируется через `SecurityMockMvcRequestPostProcessors.jwt()`.
 
 Пример: `PersonRestControllerIT` тестирует REST API end-to-end:
-POST 201, POST дубль 409, GET 200, GET несуществующий 404.
+POST 201, POST дубль 409, GET 200, GET несуществующий 404, запись события в `outbox`.
 
 ---
 
 ## CI/CD
 
-CI реализован в `.gitea/workflows/ci.yaml`. Все стадии используют JDK 21. Стадии:
+CI реализован в `.gitea/workflows/ci.yaml` — тонкий вызов composite actions из
+`mentee-power/ci`. Все стадии на JDK 21:
 
-| Стадия       | Когда                       | Что делает                           |
-|--------------|-----------------------------|--------------------------------------|
-| commit-lint  | только pull_request         | Проверяет формат коммитов            |
-| spotless     | не ветка test               | Форматирование Google Java Style     |
-| build        | не ветка test               | Компиляция без тестов                |
-| test         | не ветка test               | Unit + интеграционные тесты          |
-| quality      | не ветка test               | SpotBugs + PMD                       |
-| image        | develop / workflow_dispatch | Jib push в Gitea Registry            |
-| deploy       | develop / test / dispatch   | Обновление тега в `helm-values`      |
+| Стадия            | Когда                  | Что делает                          |
+|-------------------|------------------------|-------------------------------------|
+| spotless          | не ветка `test`        | Форматирование Google Java Style    |
+| compile           | не ветка `test`        | Компиляция без тестов               |
+| test              | не ветка `test`        | Unit + интеграционные тесты         |
+| quality           | не ветка `test`        | SpotBugs + PMD                      |
+| image             | `develop` / тег `v*`   | Jib push образа в Gitea Registry    |
+| deploy            | `develop` / `test`     | Обновление тега в `helm-values`     |
+| promote-to-master | ветка `test`           | Сдвиг `master` на релизный коммит   |
+
+Прогоны CI — **[вкладка Actions репозитория](https://gitea.mentee-power.ru/mentee-power/demo-service/actions)**.
 
 ### Версионирование — SemVer (ADR-017)
 
