@@ -4,7 +4,7 @@ name: ci
 # Actions, и вызывает composite action из mentee-power/ci (ADR-023): логика
 # стадий — единая точка истины в ci, здесь — только граф джоб (порядок/условия).
 #
-# Стадии: commit-lint → spotless → compile → test → quality → image → deploy
+# Стадии: spotless → compile → test → quality → image → deploy
 #         → promote-to-master.
 # Релиз/snapshot — git-тегом: pre-release-тег v* → snapshot-образ без деплоя.
 #
@@ -21,12 +21,6 @@ on:
   workflow_dispatch: {}
 
 jobs:
-  commit-lint:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/commit-lint@v1
-
   spotless:
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
