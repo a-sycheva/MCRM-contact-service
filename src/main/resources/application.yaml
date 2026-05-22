@@ -156,13 +156,15 @@ crm:
 # deny). БЕЗ "optional:" — на стенде конфигурация обязательна: недоступность
 # Vault/Consul = fail-fast с явной ошибкой, а не тихий откат на дефолты.
 #
-# Vault и consul разнесены на ДВА отдельных profile-specific документа НАМЕРЕННО:
-# Spring Boot обрабатывает YAML-документы строго последовательно, поэтому к
-# моменту чтения второго документа Vault-импорт уже отдал spring.cloud.consul.
-# token в Environment. Если положить обе locations в одном `import:` через
-# запятую, Spring сортирует resource'ы по типу resolver (сначала ВСЕ Consul-
-# контексты, потом Vault) — Consul стартует БЕЗ токена, ловит 403 и тихо
-# возвращает 0 ключей.
+# Vault и consul разнесены на ДВА profile-specific документа в НАМЕРЕННО
+# НЕОЧЕВИДНОМ порядке: consul: идёт в первом документе, vault:// — в последнем.
+# Spring Boot обрабатывает документы внутри файла В ОБРАТНОМ ПОРЯДКЕ (последний
+# документ — первым), а импорты в одном `spring.config.import` группируются по
+# типу resolver (Consul-контексты всегда перед Vault). Чтобы Vault реально
+# успел отдать spring.cloud.consul.token до запросов к Consul KV, vault://
+# должен лежать в ПОСЛЕДНЕМ документе — он будет обработан раньше.
+# При наивном "vault://...,consul:" в одной строке Consul стартует БЕЗ токена,
+# ACL (default_policy=deny) отвечает 403, optional-импорт тихо отдаёт 0 ключей.
 #
 # Путь Vault указан ЯВНО (vault://secret/mcrm/demo/dev/demo-service) — секрет
 # сервиса лежит там. Голый vault:// заставил бы Spring Cloud Vault перебирать
@@ -174,10 +176,10 @@ spring:
   config:
     activate:
       on-profile: stand
-    import: "vault://secret/mcrm/demo/dev/demo-service"
+    import: "consul:"
 ---
 spring:
   config:
     activate:
       on-profile: stand
-    import: "consul:"
+    import: "vault://secret/mcrm/demo/dev/demo-service"
