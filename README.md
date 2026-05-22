@@ -117,8 +117,9 @@ ru.mentee.power.crm.demo/
 место в проекте с `@Entity`, Spring Data JPA и SQL-запросами. Маппинг между `Person`
 (доменная модель) и `PersonEntity` (JPA) — ответственность этого адаптера.
 
-**`adapter/output/messaging/`** — реализация `PersonEventPublisherPort`: публикация доменных
-событий в Kafka (`KafkaPersonEventPublisher`) либо no-op-заглушка, когда Kafka выключена.
+**`adapter/output/messaging/`** — реализация `PersonEventPublisherPort` через паттерн
+Transactional Outbox: `OutboxPersonEventPublisher` пишет событие в таблицу `outbox`,
+`OutboxRelay` (`@Scheduled`) асинхронно его доставляет (см. «Доставка событий»).
 
 **`config/`** — Spring-бины, которые не относятся к бизнес-логике: фильтры, security,
 OpenTelemetry, специфика конфигурации среды.
@@ -343,12 +344,31 @@ Keycloak не нужен.
 
 ### OpenTelemetry — трейсинг
 
-Трейсы отправляются на OTLP-коллектор:
+Трейсы (Micrometer Tracing → OTLP) отправляются **напрямую в Jaeger** — отдельного
+OTel-коллектора на стенде нет, Jaeger v2 принимает OTLP по HTTP на порту 4318. Адрес
+инжектит helm-chart переменной окружения:
 ```
-MANAGEMENT_OTLP_TRACING_ENDPOINT=http://otel-collector:4318/v1/traces
+MANAGEMENT_OTLP_TRACING_ENDPOINT=http://jaeger.observability.svc.cluster.local:4318/v1/traces
 ```
 
-Если переменная не задана — трейсинг не отправляется (безопасный дефолт).
+Если переменная не задана (локальный запуск) — трейсинг не отправляется (безопасный дефолт).
+
+### Kafka — события (демо)
+
+Работа с Kafka спрятана за флагом `crm.kafka.enabled` (по умолчанию `false` —
+Kafka-бины не создаются, тесты и локальный запуск брокер не требуют):
+
+- **Исходящие** события идут через Transactional Outbox (раздел «Доставка событий»
+  выше). Отправка из таблицы `outbox` в топик Kafka — отдельный модуль курса; сейчас
+  `OutboxRelay` доставку логирует.
+- **Входящие** — `PersonEventKafkaListener` (`adapter/input/messaging`): демо-консьюмер
+  `@KafkaListener`. `traceId` продолжается из заголовков сообщения, поэтому цепочка
+  producer → consumer видна одним трейсом в Jaeger.
+- `KafkaConfig` (`config/`) создаёт топик при старте; схема имён топиков стенда —
+  `<team>.<env>.<событие>`.
+
+На стенде флаг включается через Consul KV или переменную `CRM_KAFKA_ENABLED`. Подробно
+про Kafka на DevStand — [onboarding/08-kafka.md](https://gitea.mentee-power.ru/mentee-power/onboarding/src/branch/master/08-kafka.md).
 
 ---
 
