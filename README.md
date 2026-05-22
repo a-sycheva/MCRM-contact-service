@@ -31,7 +31,7 @@
 | Spring Boot         | 3.5.8                                                     |
 | Spring Cloud        | 2025.0.2 (Northfields)                                    |
 | PostgreSQL          | 16 (Beget Managed PG в prod, Testcontainers в тестах)    |
-| Liquibase           | управляет схемой БД (YAML-формат)                         |
+| Liquibase           | управляет схемой БД (мастер YAML + changeset'ы SQL)       |
 | Spring Security     | OAuth2 Resource Server (JWT → Keycloak)                   |
 | Jib                 | сборка Docker-образа без Dockerfile                       |
 | Spotless            | Google Java Format, форматирование в CI                   |
@@ -61,16 +61,14 @@ ru.mentee.power.crm.demo/
 │
 ├── usecase/                              ← Слой 2: БИЗНЕС-ЛОГИКА (зависит только от domain)
 │   ├── port/
-│   │   ├── input/                        ← ВХОДЯЩИЕ порты (интерфейсы use case + команды)
-│   │   │   ├── CreatePersonUseCase.java
-│   │   │   ├── CreatePersonCommand.java
-│   │   │   └── GetPersonUseCase.java
+│   │   ├── input/                        ← ВХОДЯЩИЙ порт (один на сущность) + команды
+│   │   │   ├── PersonUseCase.java         ← все сценарии персоны за одним портом
+│   │   │   └── CreatePersonCommand.java
 │   │   └── output/                       ← ИСХОДЯЩИЕ порты (абстракции инфраструктуры)
 │   │       ├── PersonRepositoryPort.java       ← абстракция хранилища
 │   │       └── PersonEventPublisherPort.java   ← абстракция публикации событий
-│   └── service/                          ← Реализации use case
-│       ├── CreatePersonService.java
-│       └── GetPersonService.java
+│   └── service/                          ← Реализация use case
+│       └── PersonService.java             ← реализует PersonUseCase
 │
 ├── adapter/                              ← Слой 3: АДАПТЕРЫ (зависят от usecase через порты)
 │   ├── input/rest/                       ← Driving-адаптер: HTTP → use case
@@ -125,13 +123,13 @@ OpenTelemetry, специфика конфигурации среды.
 
 ### Почему домен изолирован?
 
-1. **Тестируемость:** `CreatePersonService` тестируется без Spring context и без БД —
-   только Mockito-мок `PersonRepositoryPort`. Запускается за миллисекунды.
+1. **Тестируемость:** `PersonService` тестируется без Spring context и без БД —
+   только Mockito-моки выходных портов. Запускается за миллисекунды.
 
 2. **Замена инфраструктуры:** чтобы перейти с PostgreSQL на Cassandra, нужно написать
    новый `PersonCassandraAdapter`. Use case и домен не меняются.
 
-3. **Ясность намерений:** читая `CreatePersonService`, видишь только бизнес-правила,
+3. **Ясность намерений:** читая `PersonService`, видишь только бизнес-правила,
    никакого шума от JPA/HTTP/JDBC.
 
 ---
@@ -220,12 +218,18 @@ Gateway снимает сегмент `/demo-service` фильтром `StripPre
 
 ## Liquibase
 
-Схема БД управляется Liquibase (YAML-формат). Hibernate только проверяет соответствие
+Схема БД управляется Liquibase. Hibernate только проверяет соответствие
 (`ddl-auto: validate`) — не создаёт и не меняет таблицы.
 
 Файлы:
-- `src/main/resources/db/changelog/db.changelog-master.yaml` — мастер-файл (includes)
-- `src/main/resources/db/changelog/demo-service-1-initial.yaml` — создание таблицы `persons`
+- `src/main/resources/db/changelog/db.changelog-master.yaml` — мастер-changelog
+  (YAML): только список `include` дочерних changelog'ов, без DDL;
+- `src/main/resources/db/changelog/demo-service-1-initial.sql` — сами changeset'ы в
+  формате **Liquibase formatted SQL**: DDL пишется обычным SQL.
+
+Мастер — YAML (удобно для дерева `include`), а changeset'ы со схемой — SQL: DDL виден
+как есть, без YAML-обёртки над `createTable`/`addColumn`. Идентичность changeset'а —
+`id` + `author` + путь файла; менять его после применения нельзя.
 
 Таблица `persons`:
 
@@ -261,7 +265,7 @@ config/mcrm/demo/demo-service/application.yml
 
 Ключи, которые должны быть в Consul:
 - `demo.db.host`, `demo.db.port`, `demo.db.name`, `demo.db.username` — параметры БД
-- `demo.keycloak.issuer-uri` — issuer URL Keycloak (напр., `https://keycloak/realms/mcrm`)
+- `demo.keycloak.issuer-uri` — issuer URL Keycloak (`https://auth.mentee-power.ru/realms/demo`)
 
 Consul подключается через переменные окружения:
 ```
@@ -271,22 +275,34 @@ SPRING_CLOUD_CONSUL_PORT=8500
 
 ### Vault — секреты
 
-Секреты приходят из Vault. Для demo-стенда сервис читает путь `secret/mcrm/demo`:
-```
-secret/mcrm/demo  →  ключи:
-  demo.db.password               — пароль БД
-  demo.keycloak.client-secret    — секрет OAuth2-клиента
-  spring.cloud.consul.token      — ACL-токен Consul
-```
+Секреты demo-стенда лежат в Vault (KV v2), путь **`secret/mcrm/demo`**. Сервис
+читает оттуда параметры на старте (`spring.config.import: vault://secret/mcrm/demo`).
 
-Внутри кластера сервис ходит в Vault по приватному адресу — дефолт прописан
-в `application.yaml` (`http://10.16.0.4:8200`) и переопределяется переменной окружения:
-```
-SPRING_CLOUD_VAULT_URI=http://10.16.0.4:8200
-SPRING_CLOUD_VAULT_TOKEN=<hvs.xxxx>
-```
+| Ключ | Что это |
+|---|---|
+| `demo.db.password` | пароль БД `demo_db` |
+| `demo.keycloak.client-secret` | секрет конфиденциального OAuth2-клиента `demo-gateway` |
+| `spring.cloud.consul.token` | ACL-токен Consul для чтения Consul KV |
+| `demo.keycloak.username` | логин тестового пользователя Keycloak (`demo-user`) |
+| `demo.keycloak.password` | пароль тестового пользователя |
 
-Публичный UI Vault для людей (из браузера) — `https://vault.data.mentee-power.ru`.
+`demo.keycloak.username` / `demo.keycloak.password` нужны человеку, а не сервису:
+ими получают JWT-токен, чтобы дёргать это API через gateway (curl, Postman, Swagger).
+Полная инструкция — раздел [«Получение токена для тестирования API»](https://gitea.mentee-power.ru/mentee-power/demo-gateway#получение-токена-для-тестирования-api)
+в README demo-gateway.
+
+**Посмотреть и обновить из браузера** — Vault UI (вход по `X-Vault-Token`, токен
+выдаёт ментор):
+```
+https://vault.data.mentee-power.ru/ui/vault/secrets/secret/kv/mcrm%2Fdemo/details
+```
+Правка значения здесь подхватывается сервисом при следующем рестарте или по
+`POST /actuator/refresh`.
+
+Внутри кластера сервис ходит в Vault по приватному адресу — дефолт в
+`application.yaml` (`http://10.16.0.4:8200`); Vault-токен приходит из K8s Secret
+`vault-token` как `SPRING_CLOUD_VAULT_TOKEN` — это единственный внешний секрет,
+всё остальное сервис достаёт уже из Vault.
 
 ### Keycloak — аутентификация (JWT)
 
@@ -294,7 +310,7 @@ SPRING_CLOUD_VAULT_TOKEN=<hvs.xxxx>
 Spring Security проверяет подпись через `issuer-uri` — запрашивает публичные ключи Keycloak
 автоматически (JWKS endpoint).
 
-Настройка в Consul: `demo.keycloak.issuer-uri=https://keycloak.mentee-power.ru/realms/mcrm`
+Настройка в Consul: `demo.keycloak.issuer-uri=https://auth.mentee-power.ru/realms/demo`
 
 В тестах JWT мокируется через `SecurityMockMvcRequestPostProcessors.jwt()` — настоящий
 Keycloak не нужен.
@@ -361,8 +377,8 @@ curl http://localhost:8080/actuator/health
 Тестируют бизнес-логику в изоляции. Без Spring context, без БД. Зависимости мокируются
 через Mockito.
 
-Пример: `CreatePersonServiceTest` проверяет `CreatePersonService` с мок-реализацией
-`PersonRepositoryPort`. Два сценария: успешное создание и дублирование email.
+Пример: `PersonServiceTest` проверяет `PersonService` с мок-реализациями выходных
+портов. Сценарии: создание, дубль email, получение по id, отсутствие персоны.
 
 ### Интеграционные тесты (`*IT`)
 

@@ -16,11 +16,9 @@ spring:
       # spring.cloud.consul.token) и попадает в Environment vault://-импортом,
       # который идёт ПЕРЕД consul: (см. spring.config.import выше).
       config:
-        # Spring Cloud Consul Config матчит конфиг по spring.application.name:
-        # читается ключ <prefix>/<spring.application.name>/<data-key>, то есть
-        # config/mcrm/demo/demo-service/application.yml. prefix — namespace
-        # стенда (mcrm/demo); сегмент demo-service Spring подставляет САМ.
-        prefix: config/mcrm/demo
+        # Ключ Consul KV: config/mcrm/demo/application.yml
+        prefix: config
+        default-context: mcrm/demo
         format: YAML
         data-key: application.yml
 
@@ -34,9 +32,10 @@ spring:
       kv:
         # Секрет: secret/mcrm/demo — demo.db.password, spring.cloud.consul.token.
         backend: secret
+        default-context: mcrm/demo
 
   # DataSource. Значения приходят извне: demo.db.* — из Consul KV
-  # (config/demo/application.yml), demo.db.password — из Vault.
+  # (config/mcrm/demo/application.yml), demo.db.password — из Vault.
   # Placeholder-индирекция ${demo.db.host} здесь — ПРИЁМ ДЛЯ НАГЛЯДНОСТИ: видно,
   # какая часть строки приходит из внешнего конфига. Это НЕ обязательно —
   # config-import сливает property из Consul/Vault по их именам автоматически,
@@ -147,11 +146,10 @@ crm:
 # deny). БЕЗ "optional:" — на стенде конфигурация обязательна: недоступность
 # Vault/Consul = fail-fast с явной ошибкой, а не тихий откат на дефолты.
 #
-# Путь Vault указан ЯВНО (vault://secret/mcrm/demo) — секрет стенда лежит там
-# (demo.db.password, spring.cloud.consul.token). Голый vault:// заставил бы
+# Путь Vault указан ЯВНО (vault://secret/mcrm/demo). Голый vault:// заставляет
 # Spring Cloud Vault перебирать конвенционные пути secret/<app-name>/<profile>
 # (secret/demo-service, secret/demo-service/stand) — их нет в политике токена,
-# и в логах появлялся бы 403 на каждый.
+# и в логах появляется 403 на каждый. Явный путь читает только нужный секрет.
 # ─────────────────────────────────────────────────────────────────────────────
 ---
 spring:
