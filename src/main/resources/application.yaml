@@ -1,0 +1,159 @@
+spring:
+  application:
+    name: demo-service
+
+  # Внешняя конфигурация (Vault + Consul) импортируется во ВТОРОМ документе
+  # этого файла — он активен только при профиле `stand` (на кластере). См. конец
+  # файла. Здесь — параметры подключения к Consul/Vault; сам импорт — там.
+  cloud:
+    consul:
+      # Адрес Consul на data-host (Beget VPC). Реальное значение стенда — как
+      # дефолт (не localhost); env-override остаётся для гибкости.
+      host: ${SPRING_CLOUD_CONSUL_HOST:10.16.0.4}
+      port: ${SPRING_CLOUD_CONSUL_PORT:8500}
+      # ACL-токен Consul здесь НЕ хранится: Consul работает с default_policy=deny,
+      # токен — секрет. Он лежит в Vault (secret/mcrm/demo, ключ
+      # spring.cloud.consul.token) и попадает в Environment vault://-импортом,
+      # который идёт ПЕРЕД consul: (см. spring.config.import выше).
+      config:
+        # Ключ Consul KV: config/mcrm/demo/application.yml
+        prefix: config
+        default-context: mcrm/demo
+        format: YAML
+        data-key: application.yml
+
+    vault:
+      # Адрес Vault на data-host. Vault-токен — ЕДИНСТВЕННЫЙ внешний секрет
+      # сервиса (корень доверия): приходит из K8s Secret vault-token как env
+      # SPRING_CLOUD_VAULT_TOKEN. Всё остальное (пароль БД, ACL-токен Consul)
+      # сервис читает уже из Vault.
+      uri: ${SPRING_CLOUD_VAULT_URI:http://10.16.0.4:8200}
+      token: ${SPRING_CLOUD_VAULT_TOKEN:}
+      kv:
+        # Секрет: secret/mcrm/demo — demo.db.password, spring.cloud.consul.token.
+        backend: secret
+        default-context: mcrm/demo
+
+  # DataSource. Значения приходят извне: demo.db.* — из Consul KV
+  # (config/mcrm/demo/application.yml), demo.db.password — из Vault.
+  # Placeholder-индирекция ${demo.db.host} здесь — ПРИЁМ ДЛЯ НАГЛЯДНОСТИ: видно,
+  # какая часть строки приходит из внешнего конфига. Это НЕ обязательно —
+  # config-import сливает property из Consul/Vault по их именам автоматически,
+  # поэтому в Consul KV можно было бы положить сразу готовый spring.datasource.url.
+  datasource:
+    url: jdbc:postgresql://${demo.db.host:10.16.0.3}:${demo.db.port:5432}/${demo.db.name:demo_db}
+    username: ${demo.db.username:demo}
+    password: ${demo.db.password:}
+    hikari:
+      maximum-pool-size: 10
+
+  jpa:
+    hibernate:
+      # Схема управляется Liquibase — Hibernate только проверяет соответствие.
+      ddl-auto: validate
+    open-in-view: false
+
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+  # ── Kafka (демо-интеграция) ────────────────────────────────────────────────
+  # Бины Kafka создаются только при crm.kafka.enabled=true (KafkaConfig,
+  # @ConditionalOnProperty) — тесты и локальный запуск брокер не требуют.
+  # Truststore — classpath-ресурс через SSL-bundle. Подробно: onboarding/08-kafka.md.
+  ssl:
+    bundle:
+      jks:
+        kafka-truststore:
+          truststore:
+            location: classpath:kafka.client.truststore.jks
+            password: changeit
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:10.16.0.4:9092}
+    security:
+      protocol: SASL_SSL
+    ssl:
+      bundle: kafka-truststore
+    properties:
+      sasl.mechanism: SCRAM-SHA-512
+      sasl.jaas.config: >
+        org.apache.kafka.common.security.scram.ScramLoginModule required
+        username="${kafka.username:demo}" password="${kafka.password:}";
+      ssl.endpoint.identification.algorithm: ""
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    consumer:
+      group-id: ${spring.application.name}
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    template:
+      observation-enabled: true
+    listener:
+      observation-enabled: true
+
+  # OAuth2 Resource Server: проверяет JWT-токены Keycloak.
+  # Issuer URI приходит из Consul (ключ demo.keycloak.issuer-uri).
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${demo.keycloak.issuer-uri:https://auth.mentee-power.ru/realms/demo}
+
+server:
+  port: 8080
+  # Swagger UI открывается снаружи через demo-gateway (reverse proxy). Чтобы
+  # springdoc строил server-URL OpenAPI из публичного адреса, а не из
+  # внутреннего http://demo-service, нужно доверять заголовкам X-Forwarded-*.
+  forward-headers-strategy: framework
+
+management:
+  endpoints:
+    web:
+      exposure:
+        # refresh — POST /actuator/refresh перечитывает конфиг из Consul KV без рестарта
+        include: health,info,prometheus,refresh
+  # OpenTelemetry OTLP tracing — endpoint из переменной окружения.
+  # Пустое значение по умолчанию — если env не задан, трейсинг не отправляется.
+  otlp:
+    tracing:
+      endpoint: ${MANAGEMENT_OTLP_TRACING_ENDPOINT:}
+  tracing:
+    sampling:
+      probability: 1.0
+
+logging:
+  # Корреляция логов с трейсами: traceID/spanID в каждой строке. Loki derivedFields
+  # извлекает traceID и даёт переход на трейс в Jaeger (см. ConfigMap loki-datasource).
+  pattern:
+    correlation: ' [traceID=%X{traceId:-} spanID=%X{spanId:-}]'
+
+# ── Демо-интеграция с Kafka ───────────────────────────────────────────────────
+# false — Kafka-бины не создаются (тесты, локальный запуск). На стенде значение
+# приходит из Consul KV или переменной CRM_KAFKA_ENABLED. См. onboarding/08-kafka.md.
+crm:
+  kafka:
+    enabled: ${CRM_KAFKA_ENABLED:false}
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Документ 2 — внешний config-import. Активен ТОЛЬКО при профиле `stand`, который
+# helm-chart выставляет на кластере (SPRING_PROFILES_ACTIVE=<stage>,stand).
+# Локальный запуск и тесты профиль `stand` не активируют → импорт не выполняется,
+# сервис работает на дефолтах application.yaml / application-test.yaml.
+#
+# Порядок ВАЖЕН: vault:// идёт ПЕРВЫМ — он отдаёт spring.cloud.consul.token,
+# которым следом аутентифицируется consul:-импорт (Consul ACL, default_policy=
+# deny). БЕЗ "optional:" — на стенде конфигурация обязательна: недоступность
+# Vault/Consul = fail-fast с явной ошибкой, а не тихий откат на дефолты.
+#
+# Путь Vault указан ЯВНО (vault://secret/mcrm/demo). Голый vault:// заставляет
+# Spring Cloud Vault перебирать конвенционные пути secret/<app-name>/<profile>
+# (secret/demo-service, secret/demo-service/stand) — их нет в политике токена,
+# и в логах появляется 403 на каждый. Явный путь читает только нужный секрет.
+# ─────────────────────────────────────────────────────────────────────────────
+---
+spring:
+  config:
+    activate:
+      on-profile: stand
+    import: "vault://secret/mcrm/demo,consul:"

@@ -1,0 +1,381 @@
+# demo-service
+
+Учебный эталонный микросервис курса «Java с нуля до оффера».  
+Реализует управление персонами (contacts) в учебной CRM-системе MCRM.
+
+> **Это Gitea template repo.** Скопируй его под свой сервис — см. раздел
+> [«Как создать свой сервис на основе эталона»](#как-создать-свой-сервис-на-основе-эталона).
+
+---
+
+## Содержание
+
+1. [Стек](#стек)
+2. [Гексагональная архитектура](#гексагональная-архитектура)
+3. [REST API](#rest-api)
+4. [Liquibase — управление схемой БД](#liquibase)
+5. [Интеграции](#интеграции)
+6. [Локальный запуск](#локальный-запуск)
+7. [Тесты](#тесты)
+8. [CI/CD](#cicd)
+9. [Как создать свой сервис на основе эталона](#как-создать-свой-сервис-на-основе-эталона)
+
+---
+
+## Стек
+
+| Компонент           | Версия / значение                                         |
+|---------------------|-----------------------------------------------------------|
+| Java                | 25 (Eclipse Temurin)                                      |
+| Spring Boot         | 3.5.8                                                     |
+| Spring Cloud        | 2025.0.2 (Northfields)                                    |
+| PostgreSQL          | 16 (Beget Managed PG в prod, Testcontainers в тестах)    |
+| Liquibase           | управляет схемой БД (YAML-формат)                         |
+| Spring Security     | OAuth2 Resource Server (JWT → Keycloak)                   |
+| Jib                 | сборка Docker-образа без Dockerfile                       |
+| Spotless            | Google Java Format, форматирование в CI                   |
+| SpotBugs            | 6.5.4 (статический анализ байткода)                       |
+| PMD                 | 7.16.0 (статический анализ исходников)                    |
+
+---
+
+## Гексагональная архитектура
+
+demo-service построен по паттерну **Ports & Adapters** (гексагональная архитектура).
+Главный принцип: **домен не зависит ни от чего** — ни от Spring, ни от JPA, ни от HTTP.
+Зависимости всегда направлены внутрь — к домену.
+
+### Дерево пакетов
+
+```
+ru.mentee.power.crm.demo/
+├── DemoServiceApplication.java           ← точка входа (@SpringBootApplication)
+│
+├── domain/                               ← Слой 1: ДОМЕН (нет ни одной внешней зависимости)
+│   ├── model/
+│   │   └── Person.java                   ← чистый Java-класс, без @Entity/@JsonProperty
+│   └── exception/
+│       ├── PersonNotFoundException.java  ← доменное исключение → 404
+│       └── DuplicateEmailException.java  ← доменное исключение → 409
+│
+├── usecase/                              ← Слой 2: БИЗНЕС-ЛОГИКА (зависит только от domain)
+│   ├── port/
+│   │   ├── in/                           ← Входные порты (интерфейсы use case)
+│   │   │   ├── CreatePersonUseCase.java
+│   │   │   ├── CreatePersonCommand.java
+│   │   │   └── GetPersonUseCase.java
+│   │   └── out/                          ← Выходные порты (абстракции хранилища)
+│   │       └── PersonRepositoryPort.java
+│   └── service/                          ← Реализации use case
+│       ├── CreatePersonService.java
+│       └── GetPersonService.java
+│
+├── adapter/                              ← Слой 3: АДАПТЕРЫ (зависят от usecase через порты)
+│   ├── in/rest/                          ← Driving-адаптер: HTTP → use case
+│   │   ├── PersonRestController.java
+│   │   ├── RestExceptionHandler.java     ← @RestControllerAdvice → RFC 7807 ProblemDetail
+│   │   └── dto/
+│   │       ├── CreatePersonRequest.java  ← Bean Validation аннотации только здесь
+│   │       └── PersonResponse.java
+│   └── out/persistence/                  ← Driven-адаптер: use case → JPA → PostgreSQL
+│       ├── PersonPersistenceAdapter.java ← implements PersonRepositoryPort
+│       ├── PersonEntity.java             ← @Entity только здесь
+│       └── PersonJpaRepository.java      ← Spring Data JPA только здесь
+│
+└── config/                               ← Spring-конфигурация
+    ├── CorrelationIdFilter.java          ← X-Correlation-Id header + MDC
+    └── SecurityConfig.java              ← OAuth2 Resource Server (JWT)
+```
+
+### Роль каждого слоя
+
+**`domain/`** — ядро системы. Чистые Java-классы и record'ы. Здесь живут бизнес-правила.
+Никаких аннотаций Spring, JPA, Jakarta. Если бизнес-правило изменилось — меняется только
+этот слой.
+
+**`usecase/`** — оркестрация бизнес-логики. Сервисы реализуют входные порты и вызывают
+выходные. Они не знают, пришёл ли запрос по HTTP или из Kafka, хранятся ли данные в PostgreSQL
+или MongoDB. Замена БД = замена адаптера, use case не трогаем.
+
+**`adapter/in/rest/`** — HTTP-фасад. Принимает JSON, валидирует, конвертирует в команды,
+вызывает use case, конвертирует результат в DTO ответа. Ошибки транслирует в RFC 7807 через
+`RestExceptionHandler`.
+
+**`adapter/out/persistence/`** — JPA-реализация `PersonRepositoryPort`. Здесь единственное
+место в проекте с `@Entity`, Spring Data JPA и SQL-запросами. Маппинг между `Person`
+(доменная модель) и `PersonEntity` (JPA) — ответственность этого адаптера.
+
+**`config/`** — Spring-бины, которые не относятся к бизнес-логике: фильтры, security,
+OpenTelemetry, специфика конфигурации среды.
+
+### Почему домен изолирован?
+
+1. **Тестируемость:** `CreatePersonService` тестируется без Spring context и без БД —
+   только Mockito-мок `PersonRepositoryPort`. Запускается за миллисекунды.
+
+2. **Замена инфраструктуры:** чтобы перейти с PostgreSQL на Cassandra, нужно написать
+   новый `PersonCassandraAdapter`. Use case и домен не меняются.
+
+3. **Ясность намерений:** читая `CreatePersonService`, видишь только бизнес-правила,
+   никакого шума от JPA/HTTP/JDBC.
+
+---
+
+## REST API
+
+Все ручки требуют заголовка `Authorization: Bearer <jwt-token>` (Keycloak).
+
+| Метод  | Путь                   | Тело запроса          | Ответ                   | Описание              |
+|--------|------------------------|-----------------------|-------------------------|-----------------------|
+| `POST` | `/api/v1/persons`      | `CreatePersonRequest` | `201` + `PersonResponse`| Создать персону       |
+| `GET`  | `/api/v1/persons/{id}` | —                     | `200` + `PersonResponse`| Получить персону по id |
+
+### CreatePersonRequest
+
+```json
+{
+  "fullName": "Иван Иванов",
+  "email":    "ivan@example.com",
+  "phone":    "+7-999-000-00-00"
+}
+```
+
+- `fullName` — обязательное, не пустое, до 255 символов
+- `email` — обязательное, формат email
+- `phone` — необязательное, до 50 символов
+
+### PersonResponse
+
+```json
+{
+  "id":        "550e8400-e29b-41d4-a716-446655440000",
+  "fullName":  "Иван Иванов",
+  "email":     "ivan@example.com",
+  "phone":     "+7-999-000-00-00",
+  "createdAt": "2026-05-21T10:00:00Z"
+}
+```
+
+### Коды ошибок (RFC 7807 ProblemDetail)
+
+| HTTP | type                   | Когда                           |
+|------|------------------------|---------------------------------|
+| 400  | `/problems/validation` | Нарушение Bean Validation       |
+| 404  | `/problems/not-found`  | Персона с таким id не найдена   |
+| 409  | `/problems/conflict`   | Email уже занят другой персоной |
+
+Пример ответа при ошибке:
+```json
+{
+  "type":   "/problems/conflict",
+  "title":  "Конфликт: email уже занят",
+  "status": 409,
+  "detail": "Персона с таким email уже существует: ivan@example.com",
+  "email":  "ivan@example.com"
+}
+```
+
+---
+
+## Liquibase
+
+Схема БД управляется Liquibase (YAML-формат). Hibernate только проверяет соответствие
+(`ddl-auto: validate`) — не создаёт и не меняет таблицы.
+
+Файлы:
+- `src/main/resources/db/changelog/db.changelog-master.yaml` — мастер-файл (includes)
+- `src/main/resources/db/changelog/demo-service-1-initial.yaml` — создание таблицы `persons`
+
+Таблица `persons`:
+
+| Колонка      | Тип            | Ограничения                               |
+|--------------|----------------|-------------------------------------------|
+| `id`         | `uuid`         | PRIMARY KEY                               |
+| `full_name`  | `varchar(255)` | NOT NULL                                  |
+| `email`      | `varchar(320)` | NOT NULL, UNIQUE (`uq_persons_email`)     |
+| `phone`      | `varchar(50)`  | nullable                                  |
+| `created_at` | `timestamptz`  | NOT NULL                                  |
+
+Каждый changeset содержит секцию `rollback` — обязательное требование MCRM.
+
+---
+
+## Интеграции
+
+### Consul — источник конфигурации
+
+demo-service читает конфигурацию из Consul KV:
+
+```
+config/mcrm/demo/application.yml
+```
+
+Ключи, которые должны быть в Consul:
+- `demo.db.host`, `demo.db.port`, `demo.db.name`, `demo.db.username` — параметры БД
+- `demo.keycloak.issuer-uri` — issuer URL Keycloak (напр., `https://keycloak/realms/mcrm`)
+
+Consul подключается через переменные окружения:
+```
+SPRING_CLOUD_CONSUL_HOST=consul.mentee-power.ru
+SPRING_CLOUD_CONSUL_PORT=8500
+```
+
+### Vault — секреты
+
+Пароль БД приходит из Vault. Сервис читает:
+```
+secret/mcrm/demo  →  ключ demo.db.password
+```
+
+Vault подключается через:
+```
+SPRING_CLOUD_VAULT_URI=http://vault.mentee-power.ru:8200
+SPRING_CLOUD_VAULT_TOKEN=<hvs.xxxx>
+```
+
+### Keycloak — аутентификация (JWT)
+
+Все бизнес-ручки требуют JWT-токен, выданный Keycloak.
+Spring Security проверяет подпись через `issuer-uri` — запрашивает публичные ключи Keycloak
+автоматически (JWKS endpoint).
+
+Настройка в Consul: `demo.keycloak.issuer-uri=https://keycloak.mentee-power.ru/realms/mcrm`
+
+В тестах JWT мокируется через `SecurityMockMvcRequestPostProcessors.jwt()` — настоящий
+Keycloak не нужен.
+
+### OpenTelemetry — трейсинг
+
+Трейсы отправляются на OTLP-коллектор:
+```
+MANAGEMENT_OTLP_TRACING_ENDPOINT=http://otel-collector:4318/v1/traces
+```
+
+Если переменная не задана — трейсинг не отправляется (безопасный дефолт).
+
+---
+
+## Локальный запуск
+
+### Предварительно
+
+Запусти PostgreSQL локально (или через docker):
+```bash
+docker run -d --name demo-pg \
+  -e POSTGRES_DB=demo_db \
+  -e POSTGRES_USER=demo \
+  -e POSTGRES_PASSWORD=demo_secret \
+  -p 5432:5432 postgres:16-alpine
+```
+
+Consul и Vault локально не нужны — профиль `local` их отключает.
+
+### Запуск
+
+```bash
+./gradlew bootRun --args='--spring.profiles.active=local'
+```
+
+Сервис стартует на `http://localhost:8080`.
+
+### Проверить здоровье (Actuator, без JWT)
+
+```bash
+curl http://localhost:8080/actuator/health
+```
+
+### Форматирование и анализ кода
+
+```bash
+./gradlew spotlessApply   # автоформатирование (Google Java Style)
+./gradlew spotlessCheck   # проверка форматирования
+./gradlew spotbugsMain    # SpotBugs (запускать на JDK 21!)
+./gradlew pmdMain         # PMD (работает на JDK 25)
+```
+
+> **Внимание:** SpotBugs не поддерживает байткод JDK 25 (BCEL 6.10 знает только Java 24).
+> Запускай `spotbugsMain` на JDK 21. В CI стадия `quality` тоже использует JDK 21.
+
+---
+
+## Тесты
+
+```bash
+./gradlew test   # unit + интеграционные (Testcontainers поднимает PostgreSQL сам)
+```
+
+### Unit-тесты (`*Test`)
+
+Тестируют бизнес-логику в изоляции. Без Spring context, без БД. Зависимости мокируются
+через Mockito.
+
+Пример: `CreatePersonServiceTest` проверяет `CreatePersonService` с мок-реализацией
+`PersonRepositoryPort`. Два сценария: успешное создание и дублирование email.
+
+### Интеграционные тесты (`*IT`)
+
+Поднимают полный Spring context + PostgreSQL через Testcontainers. Consul и Vault
+отключены через профиль `test`.
+
+JWT мокируется через `SecurityMockMvcRequestPostProcessors.jwt()`.
+
+Пример: `PersonRestControllerIT` тестирует REST API end-to-end:
+POST 201, POST дубль 409, GET 200, GET несуществующий 404.
+
+---
+
+## CI/CD
+
+CI реализован в `.gitea/workflows/ci.yaml`. Все стадии используют JDK 21. Стадии:
+
+| Стадия       | Когда                       | Что делает                           |
+|--------------|-----------------------------|--------------------------------------|
+| commit-lint  | только pull_request         | Проверяет формат коммитов            |
+| spotless     | не ветка test               | Форматирование Google Java Style     |
+| build        | не ветка test               | Компиляция без тестов                |
+| test         | не ветка test               | Unit + интеграционные тесты          |
+| quality      | не ветка test               | SpotBugs + PMD                       |
+| image        | develop / workflow_dispatch | Jib push в Gitea Registry            |
+| deploy       | develop / test / dispatch   | Обновление тега в `helm-values`      |
+
+### Версионирование — SemVer (ADR-017)
+
+`MAJOR.MINOR.PATCH` хранится в файле **`VERSION`** в корне репозитория; команда бампит
+его вручную под релизы. CI строит тег образа от него:
+
+| Ветка / событие                  | Тег образа                          | Пример                     |
+|-----------------------------------|-------------------------------------|----------------------------|
+| фича-ветка / `workflow_dispatch`  | `<VERSION>-<JIRA>.SNAPSHOT.<run>`    | `0.1.0-MCRM-5.SNAPSHOT.7`  |
+| `develop`                         | `<VERSION>-rc.<run>` (кандидат)      | `0.1.0-rc.23`              |
+| `test`                            | `<VERSION>` — релиз, `crane`-перетег rc-образа без пересборки | `0.1.0` |
+
+Новый релиз = ручной бамп `VERSION` (напр. `0.1.0` → `0.2.0`). Мутабельный `latest` не
+используется — ArgoCD реагирует только на смену строки тега.
+
+**GitOps:** стадия `deploy` обновляет `.services["demo-service"].tag` в репо
+`mentee-power/helm-values`. ArgoCD видит изменение и раскатывает новый образ автоматически.
+
+---
+
+## Как создать свой сервис на основе эталона
+
+1. В Gitea нажми **«Use this template»** — создастся новый репозиторий с той же структурой.
+
+2. Переименуй пакет: `ru.mentee.power.crm.demo` → `ru.mentee.power.crm.<твой-сервис>`
+   (Find & Replace в IDE).
+
+3. Замени доменную модель `Person` на свою сущность.
+
+4. Создай свой Liquibase changeset в `db/changelog/`.
+
+5. В CI (`ci.yaml`) ничего менять не нужно — он параметризован через `github.repository`.
+
+6. Добавь своему сервису конфигурацию в Consul KV:
+   ```
+   config/mcrm/<твой-сервис>/application.yml
+   ```
+
+7. Добавь секреты в Vault:
+   ```
+   secret/mcrm/<твой-сервис>
+   ```

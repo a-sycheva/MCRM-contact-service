@@ -1,0 +1,199 @@
+plugins {
+  id 'java'
+  id 'org.springframework.boot' version '3.5.8'
+  id 'io.spring.dependency-management' version '1.1.7'
+  id 'com.google.cloud.tools.jib' version '3.5.3'
+  id 'com.diffplug.spotless' version '7.0.0'
+  id 'com.github.spotbugs' version '6.5.4'
+  id 'pmd'
+}
+
+group = 'ru.mentee.power.crm'
+version = project.findProperty('version') ?: '0.0.1-SNAPSHOT'
+
+// Проект собирается и работает на JDK 21 (LTS). toolchain совпадает с JDK,
+// которым запускается Gradle (wrapper + setup-java дают 21) — скачивать ничего
+// не нужно, доп. плагины (toolchain-resolver) не требуются.
+java {
+  toolchain {
+    languageVersion = JavaLanguageVersion.of(21)
+  }
+}
+
+repositories {
+  mavenCentral()
+}
+
+// Spring Cloud BOM — release train 2025.0.x, совместим с Spring Boot 3.5.x.
+// Версия 2025.0.2 основана на Spring Boot 3.5.13 (spring-cloud-release/2025.0-Release-Notes).
+dependencyManagement {
+  imports {
+    mavenBom "org.springframework.cloud:spring-cloud-dependencies:2025.0.2"
+  }
+}
+
+dependencies {
+  // ── Spring Boot starters ──────────────────────────────────────────────────
+  implementation 'org.springframework.boot:spring-boot-starter-web'
+  implementation 'org.springframework.boot:spring-boot-starter-actuator'
+  implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+  implementation 'org.springframework.boot:spring-boot-starter-validation'
+  implementation 'org.springframework.boot:spring-boot-starter-security'
+  implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
+
+  // ── OpenAPI / Swagger UI ──────────────────────────────────────────────────
+  // springdoc генерирует OpenAPI-спецификацию из контроллеров и отдаёт Swagger UI
+  // (/swagger-ui.html). Вход — через Keycloak (Authorization Code + PKCE).
+  implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.8.17'
+
+  // ── Database ──────────────────────────────────────────────────────────────
+  runtimeOnly 'org.postgresql:postgresql'
+  implementation 'org.liquibase:liquibase-core'
+
+  // ── Spring Cloud Config (Consul + Vault) ──────────────────────────────────
+  implementation 'org.springframework.cloud:spring-cloud-starter-consul-config'
+  implementation 'org.springframework.cloud:spring-cloud-starter-vault-config'
+
+  // ── Observability: Micrometer + OpenTelemetry tracing ────────────────────
+  implementation 'io.micrometer:micrometer-tracing-bridge-otel'
+  implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
+
+  // ── Kafka (демо-интеграция; бины активны только при crm.kafka.enabled) ────
+  implementation 'org.springframework.kafka:spring-kafka'
+
+  // ── Статический анализ ────────────────────────────────────────────────────
+  // Аннотация @SuppressFBWarnings — нужна только на этапе компиляции.
+  compileOnly 'com.github.spotbugs:spotbugs-annotations:4.9.8'
+
+  // ── Tests ─────────────────────────────────────────────────────────────────
+  testImplementation 'org.springframework.boot:spring-boot-starter-test'
+  testImplementation 'org.springframework.security:spring-security-test'
+  testImplementation 'org.testcontainers:junit-jupiter'
+  testImplementation 'org.testcontainers:postgresql'
+}
+
+tasks.named('test') {
+  useJUnitPlatform()
+  // Consul/Vault в тестах не нужны: PostgreSQL поднимает Testcontainers, JWT
+  // мокируется. Внешний config-import в application.yaml гейтится профилем
+  // `stand` — в тестах (профиль test) он не активен, импорт не выполняется.
+  // enabled=false дополнительно глушит discovery/health Spring Cloud.
+  systemProperty 'spring.cloud.vault.enabled', 'false'
+  systemProperty 'spring.cloud.consul.enabled', 'false'
+  // Mockito использует subclass mock maker (см. src/test/resources/mockito-extensions/).
+  // Это избегает зависимости от ByteBuddy self-attach, которая не работает в части
+  // container/sandbox окружений (например, WSL2 без ptrace-прав).
+  // Ограничение: нельзя мокировать final-классы и методы (достаточно для учебного сервиса).
+}
+
+// ── Spotless: Google Java Format ──────────────────────────────────────────────
+spotless {
+  java {
+    googleJavaFormat('1.25.2')
+    removeUnusedImports()
+    trimTrailingWhitespace()
+    endWithNewline()
+  }
+}
+
+// ── SpotBugs ──────────────────────────────────────────────────────────────────
+spotbugs {
+  ignoreFailures = false
+  effort = 'max'
+  reportLevel = 'medium'
+}
+
+// Анализируем только main-исходники; тестовый анализ отключён (шум > польза).
+spotbugsTest.enabled = false
+
+tasks.withType(com.github.spotbugs.snom.SpotBugsTask).configureEach {
+  reports {
+    html.required = true
+    xml.required = false
+  }
+}
+
+// ── PMD ───────────────────────────────────────────────────────────────────────
+pmd {
+  ignoreFailures = false
+  toolVersion = '7.16.0'
+  ruleSets = []
+  ruleSetFiles = files("${rootDir}/config/pmd/ruleset.xml")
+  consoleOutput = true
+}
+
+// Анализируем только main-исходники.
+pmdTest.enabled = false
+
+// ── Минимальный JRE через jlink (ADR-019) ─────────────────────────────────────
+// Custom runtime = полный Java SE API (java.se — гарантия, что ни один SE-модуль
+// не потерян) + jdk.*-модули, нужные Spring Boot в рантайме (TLS-провайдеры,
+// JMX-remote, DNS-резолвер, JFR, SASL/JGSS, zip-FS). Исключены jdk.localedata и
+// инструменты (компиляторы, jshell, jlink…) — отсюда экономия. ~59 МБ против
+// ~180 МБ полного JRE; вместе с distroless-базой образ ~в 3 раза меньше.
+def jreDir = layout.buildDirectory.dir('jre')
+
+tasks.register('jlinkRuntime') {
+  group = 'build'
+  description = 'Собирает минимальный JRE через jlink для distroless-образа.'
+  def jlinkModules = ['java.se', 'jdk.unsupported', 'jdk.crypto.cryptoki',
+                      'jdk.crypto.ec', 'jdk.management', 'jdk.management.agent',
+                      'jdk.management.jfr', 'jdk.naming.dns', 'jdk.naming.rmi',
+                      'jdk.jfr', 'jdk.security.auth', 'jdk.security.jgss',
+                      'jdk.net', 'jdk.httpserver', 'jdk.zipfs'].join(',')
+  inputs.property('jlinkModules', jlinkModules)
+  outputs.dir(jreDir)
+
+  doLast {
+    def jdkHome = javaToolchains
+        .launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+        .get().metadata.installationPath.asFile
+    def jlink = new File(jdkHome, 'bin/jlink').absolutePath
+
+    delete jreDir
+    providers.exec {
+      commandLine jlink, '--add-modules', jlinkModules,
+          '--strip-debug', '--no-header-files', '--no-man-pages',
+          '--compress', 'zip-6',
+          '--output', jreDir.get().asFile.absolutePath
+    }.standardOutput.asText.get()
+    logger.lifecycle("jlink: custom-JRE собран (${jlinkModules})")
+  }
+}
+
+// ── Jib: distroless-образ с собственным jlink-runtime (ADR-019) ────────────────
+jib {
+  from {
+    // java-base-debian12 содержит системные библиотеки для JVM, но не сам JRE —
+    // JRE приносим свой, минимальный (jlinkRuntime). :nonroot — запуск под uid 65532.
+    image = 'gcr.io/distroless/java-base-debian12:nonroot'
+  }
+  to {
+    image = 'gitea.mentee-power.ru/mentee-power/demo-service'
+    tags = [project.version.toString()]
+    auth {
+      username = (project.findProperty('giteaUser') ?: System.getenv('REGISTRY_USER') ?: '').toString()
+      password = (project.findProperty('giteaToken') ?: System.getenv('REGISTRY_TOKEN') ?: '').toString()
+    }
+  }
+  extraDirectories {
+    paths {
+      path {
+        from = jreDir.get().asFile
+        into = '/opt/jre'
+      }
+    }
+    // jlink кладёт исполняемые файлы без +x для процесса сборки — выставляем явно.
+    permissions = ['/opt/jre/bin/*': '755', '/opt/jre/lib/jspawnhelper': '755']
+  }
+  container {
+    ports = ['8080']
+    // entrypoint задаём явно: свой java + классический classpath-layout Jib.
+    entrypoint = ['/opt/jre/bin/java', '-XX:MaxRAMPercentage=75',
+                  '-cp', '/app/resources:/app/classes:/app/libs/*',
+                  'ru.mentee.power.crm.demo.DemoServiceApplication']
+  }
+}
+
+// Любая jib-задача (jib / jibDockerBuild / jibBuildTar) требует готовый jlink-runtime.
+tasks.matching { it.name.startsWith('jib') }.configureEach { dependsOn 'jlinkRuntime' }

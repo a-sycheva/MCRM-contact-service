@@ -1,0 +1,29 @@
+# Профиль для локального запуска без Consul и Vault.
+# Активировать: ./gradlew bootRun --args='--spring.profiles.active=local'
+# или задать переменную среды SPRING_PROFILES_ACTIVE=local
+
+spring:
+  cloud:
+    consul:
+      enabled: false
+    vault:
+      enabled: false
+
+  datasource:
+    url: jdbc:postgresql://localhost:5432/demo_db
+    username: demo
+    password: demo_secret
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          # Для локального тестирования можно поднять Keycloak через docker-compose
+          # или использовать профиль test с замокированным security
+          issuer-uri: http://localhost:8080/realms/mcrm
+
+# Локально — максимальная вероятность трейсинга
+management:
+  tracing:
+    sampling:
+      probability: 1.0

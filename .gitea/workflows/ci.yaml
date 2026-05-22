@@ -1,0 +1,103 @@
+name: ci
+
+# CI Java-сервиса DevStand. Каждая стадия — отдельная джоба, видимая в Gitea
+# Actions, и вызывает composite action из mentee-power/ci (ADR-023): логика
+# стадий — единая точка истины в ci, здесь — только граф джоб (порядок/условия).
+#
+# Стадии: commit-lint → spotless → compile → test → quality → image → deploy
+#         → promote-to-master.
+# Релиз/snapshot — git-тегом: pre-release-тег v* → snapshot-образ без деплоя.
+#
+# composite action подключается ПОЛНЫМ URL (иначе runner идёт на github.com) и
+# по версионному тегу @v<N> (не @master — Gitea кэширует ветку; не SHA — сидинг
+# его осиротит). Текущая версия общего CI — в ci/README.md.
+
+on:
+  push:
+    branches: [develop, test]
+    tags: ['v*']
+  pull_request:
+    branches: [develop, master]
+  workflow_dispatch: {}
+
+jobs:
+  commit-lint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/commit-lint@v1
+
+  spotless:
+    if: github.ref != 'refs/heads/test'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-spotless@v1
+
+  compile:
+    needs: spotless
+    if: github.ref != 'refs/heads/test'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-compile@v1
+
+  test:
+    needs: compile
+    if: github.ref != 'refs/heads/test'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-test@v1
+
+  quality:
+    needs: test
+    if: github.ref != 'refs/heads/test'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-quality@v1
+
+  # develop → rc-образ; pre-release-тег v* → snapshot-образ версии-из-тега.
+  image:
+    needs: quality
+    if: github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    outputs:
+      image-tag: ${{ steps.build.outputs.image-tag }}
+    steps:
+      - id: build
+        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/jib-image@v1
+        with:
+          registry-user: ${{ secrets.REGISTRY_USER }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN }}
+
+  # Авто-деплой — только release-flow (develop→dev, test→test). Pre-release-теги
+  # исключены: snapshot на стенд выкатывают вручную через helm-values/deploy.
+  deploy:
+    needs: [test, image]
+    if: |
+      always() &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      !startsWith(github.ref, 'refs/tags/') &&
+      (needs.image.result == 'success' || github.ref == 'refs/heads/test')
+    runs-on: ubuntu-latest
+    steps:
+      - id: prep
+        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v1
+        with:
+          service-name: demo-service
+          registry-user: ${{ secrets.REGISTRY_USER }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN }}
+          image-tag: ${{ needs.image.outputs.image-tag }}
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-tag@v1
+        with:
+          service: demo-service
+          tag: ${{ steps.prep.outputs.tag }}
+          env: ${{ steps.prep.outputs.stage }}
+          token: ${{ secrets.REGISTRY_TOKEN }}
+
+  promote-to-master:
+    needs: deploy
+    if: github.ref == 'refs/heads/test'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/promote-master@v1
+        with:
+          token: ${{ secrets.REGISTRY_TOKEN }}
