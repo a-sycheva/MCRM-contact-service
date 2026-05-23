@@ -207,11 +207,9 @@ demo-service по префиксу-имени `/demo-service/`.
 Карта demo-стенда (внешний URL → что доходит до сервиса):
 
 ```
-https://demo.dev.k8s.mentee-power.ru/actuator/**                       → actuator САМОГО gateway
 https://demo.dev.k8s.mentee-power.ru/demo-service/api/v1/**             → demo-service, бизнес-API
 https://demo.dev.k8s.mentee-power.ru/demo-service/swagger-ui/index.html → demo-service, Swagger UI
 https://demo.dev.k8s.mentee-power.ru/demo-service/v3/api-docs           → demo-service, OpenAPI
-https://demo.dev.k8s.mentee-power.ru/demo-service/actuator/**           → demo-service, actuator
 ```
 
 Gateway снимает сегмент `/demo-service` фильтром `StripPrefix=1`, прокидывает JWT
@@ -220,6 +218,76 @@ Gateway снимает сегмент `/demo-service` фильтром `StripPre
 
 Когда команда копирует шаблон: её gateway владеет хостом `<team>.dev.k8s.mentee-power.ru`,
 каждый сервис команды доступен под своим префиксом `/<имя-сервиса>/`.
+
+`/actuator/**` через Ingress **наружу не торчит** — actuator слушает на отдельном
+internal-only порту 8081 (см. ниже).
+
+---
+
+## Actuator на отдельном internal-only порту (ADR-025)
+
+Все actuator-эндпоинты (`/actuator/health`, `/actuator/info`, `/actuator/prometheus`,
+`/actuator/refresh`) живут на **отдельном TCP-порту 8081**. Это не «закрытый»
+поверх 8080 — это **физически другой servlet container** в том же поде.
+
+| Порт   | Что слушает                              | Security                                  | Кто ходит                          | Ingress |
+|--------|------------------------------------------|-------------------------------------------|------------------------------------|---------|
+| `8080` | бизнес-API (`/api/v1/**`), Swagger        | Spring Security OAuth2 Resource Server (JWT) | внешние клиенты через gateway      | да      |
+| `8081` | Actuator (`/actuator/**`)                 | **autoconfig выключен**, без auth         | K8s probes, Prometheus-scrape       | нет     |
+
+### Почему два порта
+
+- **Prometheus-scrape без JWT** — Prometheus-оператор не носит токенов; на одном
+  порту OAuth2-фильтр блокировал бы `/actuator/prometheus` → 401 → метрики не
+  собираются. Делать «дырку» для actuator в JWT-фильтре основного порта —
+  плохая практика: точечные `permitAll` копятся, легко проглядеть.
+- **Actuator не доступен снаружи никогда** — helm-chart создаёт IngressRoute
+  только на `http: 80 → 8080`. На 8081 нет ни Ingress'а, ни Service-port'а
+  снаружи; только ClusterIP. Внешний клиент любым URL-трюком на actuator не
+  попадёт.
+- **K8s probes работают одинаково** — readiness/liveness ходят на `:8081/actuator/health`,
+  это часть конфига helm-chart.
+
+### Где задано
+
+В `application.yaml` сервиса (commit-time, **не в Consul** — см. ниже):
+
+```yaml
+spring:
+  autoconfigure:
+    exclude:
+      # для сервлетных сервисов (этот demo-service, contact-service и т.п.):
+      - org.springframework.boot.actuate.autoconfigure.security.servlet.ManagementWebSecurityAutoConfiguration
+      # для реактивных (gateway на WebFlux): пакет .reactive вместо .servlet
+
+management:
+  server:
+    port: 8081
+```
+
+В `helm-values` команды (`<env>/values.yaml`) — соответствующий `managementPort: 8081`
+у сервиса; helm-chart по нему добавляет второй containerPort, переключает probes и
+ServiceMonitor.
+
+### Почему НЕ в Consul
+
+`management.server.port` и `spring.autoconfigure.exclude` — **bootstrap-параметры**.
+Их Spring читает до того, как сервис вообще подключится к Consul Config Server. Менять
+их через Consul KV технически невозможно: смена порта = открытие нового socket =
+рестарт процесса. Refresh без рестарта тут не работает по определению. Поэтому им
+место рядом с `server.port: 8080` и `spring.application.name` — в коде сервиса.
+
+В Consul живёт то, что **может** меняться без рестарта (см.
+[onboarding/05 — Применить изменения без рестарта](https://gitea.mentee-power.ru/mentee-power/onboarding/src/branch/master/05-config-consul-vault.md#применить-изменения-без-рестарта)):
+бизнес-таймауты, feature-flags, gateway-routes, OAuth issuer-uri и т.п. Сетевая
+топология сервиса — нет.
+
+### Как команда это наследует
+
+Команда копирует репозиторий через `Use this template` — **ничего настраивать руками
+не надо**. `application.yaml` уже приходит с правильными `management.server.port`
+и `autoconfigure.exclude`. В `helm-values` команда наследует структуру `demo-*`
+с `managementPort: 8081`. Сразу работает.
 
 ---
 
