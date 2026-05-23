@@ -1,7 +1,10 @@
 package ru.mentee.power.crm.demo.config;
 
+import org.springframework.boot.actuate.autoconfigure.security.servlet.EndpointRequest;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -13,17 +16,35 @@ import org.springframework.security.web.SecurityFilterChain;
  * <p>demo-service не держит сессий: каждый запрос аутентифицируется JWT-токеном, выданным Keycloak.
  * Issuer URI настраивается через Consul (ключ {@code demo.keycloak.issuer-uri}).
  *
- * <p>Публичные эндпоинты на основном порту — только Swagger UI / OpenAPI-спека (загрузка без
- * токена, вход через кнопку «Authorize»). Все бизнес-ручки ({@code /api/**}) требуют валидного JWT.
+ * <p>Публичные эндпоинты — Swagger UI / OpenAPI-спека (загрузка без токена). Все бизнес-ручки
+ * ({@code /api/**}) требуют валидного JWT.
  *
- * <p>Actuator (health/info/prometheus) живёт на отдельном internal-only порту
- * (management.server.port=8081, ADR-025) — там Spring Security autoconfig отключён через {@code
- * spring.autoconfigure.exclude} → K8s probes и Prometheus-scrape ходят без JWT по ClusterIP, наружу
- * через Ingress этот порт не торчит.
+ * <p>Actuator живёт на отдельном internal-only порту {@code management.server.port=8081} (ADR-025).
+ * Поскольку Spring Boot 3 актуальный {@code ManagementWebSecurityAutoConfiguration} условно не
+ * активируется при наличии user {@code SecurityFilterChain} bean, наш основной chain покрывает
+ * actuator endpoints и блокирует их JWT-фильтром. Канонический фикс: отдельный chain с
+ * {@code @Order(HIGHEST_PRECEDENCE)} и matcher {@link EndpointRequest#toAnyEndpoint()} — пропускает
+ * все actuator-пути без auth. K8s probes и Prometheus-scrape ходят без JWT по ClusterIP, наружу
+ * через Ingress порт 8081 не торчит.
  */
 @Configuration
 @EnableWebSecurity
 public class SecurityConfig {
+
+  /**
+   * Отдельный chain под actuator-эндпоинты. {@code @Order(HIGHEST_PRECEDENCE)} гарантирует, что
+   * этот chain пробуется ПЕРВЫМ; matcher {@link EndpointRequest#toAnyEndpoint()} ловит только
+   * actuator-пути ({@code /actuator/**}), остальные запросы падают в основной chain ниже.
+   * Безопасно: actuator слушает на ClusterIP-only порту 8081 (helm-chart не делает IngressRoute).
+   */
+  @Bean
+  @Order(Ordered.HIGHEST_PRECEDENCE)
+  public SecurityFilterChain actuatorSecurityFilterChain(HttpSecurity http) throws Exception {
+    return http.securityMatcher(EndpointRequest.toAnyEndpoint())
+        .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+        .csrf(csrf -> csrf.disable())
+        .build();
+  }
 
   @Bean
   public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
@@ -37,18 +58,11 @@ public class SecurityConfig {
             auth ->
                 auth
                     // Swagger UI и OpenAPI-спецификация открыты: страница документации
-                    // загружается без токена, вход выполняется уже из неё (кнопка
-                    // «Authorize» → Keycloak).
+                    // загружается без токена, вход через кнопку «Authorize» → Keycloak.
                     .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
                     .permitAll()
-                    // Всё остальное требует JWT.
-                    //
-                    // Actuator (health/info/prometheus) НЕ матчится здесь: он
-                    // живёт на отдельном internal-only порту (management.server.port
-                    // в application.yaml), где Spring Security автоконфиг отключён
-                    // через spring.autoconfigure.exclude ManagementWebSecurityAutoConfiguration.
-                    // K8s probes и Prometheus-scrape ходят на :8081, наружу через
-                    // gateway/Ingress этот порт не торчит (см. ADR-025).
+                    // Actuator пропускается через actuatorSecurityFilterChain выше
+                    // (@Order HIGHEST_PRECEDENCE) — досюда actuator-запросы не доходят.
                     .anyRequest()
                     .authenticated())
         // Проверка JWT через issuer-uri из application.yaml

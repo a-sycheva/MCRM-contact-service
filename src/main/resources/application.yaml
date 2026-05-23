@@ -2,15 +2,6 @@ spring:
   application:
     name: demo-service
 
-  # Spring Security autoconfig для management-context отключён: actuator
-  # переезжает на отдельный internal-only порт (management.server.port=8081
-  # ниже), там JWT не требуется, K8s probes и Prometheus-scrape ходят без
-  # токена по ClusterIP. Наружу через gateway/Ingress этот порт не торчит
-  # (helm-chart НЕ создаёт IngressRoute на managementPort). См. ADR-025.
-  autoconfigure:
-    exclude:
-      - org.springframework.boot.actuate.autoconfigure.security.servlet.ManagementWebSecurityAutoConfiguration
-
   # Внешняя конфигурация (Vault + Consul) импортируется во ВТОРОМ документе
   # этого файла — он активен только при профиле `stand` (на кластере). См. конец
   # файла. Здесь — параметры подключения к Consul/Vault; сам импорт — там.
@@ -123,11 +114,11 @@ server:
   forward-headers-strategy: framework
 
 management:
-  # Отдельный internal-only порт под Actuator — ClusterIP-only, наружу не
-  # торчит. На нём Spring Security autoconfig выключен (см. spring.autoconfigure.exclude
-  # сверху), поэтому Prometheus-scrape и K8s probes ходят без JWT. ADR-025.
-  server:
-    port: 8081
+  # Actuator на основном порту 8080. permitAll для actuator-эндпоинтов
+  # вынесен в отдельный SecurityFilterChain @Order(HIGHEST_PRECEDENCE) через
+  # EndpointRequest.toAnyEndpoint() в SecurityConfig.java — это canonical
+  # путь Spring Boot 3 / Spring Security 6, работает для servlet и reactive
+  # одинаково. См. ADR-025.
   endpoints:
     web:
       exposure:
