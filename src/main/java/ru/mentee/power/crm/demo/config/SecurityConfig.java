@@ -32,8 +32,14 @@ public class SecurityConfig {
         .authorizeHttpRequests(
             auth ->
                 auth
-                    // Actuator probes открыты для K8s liveness/readiness
-                    .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/info")
+                    // Actuator probes открыты для K8s liveness/readiness.
+                    // /actuator/prometheus — для cluster-scrape Prometheus'ом из
+                    // observability-namespace (ClusterIP, наружу не выставлен).
+                    .requestMatchers(
+                        HttpMethod.GET,
+                        "/actuator/health",
+                        "/actuator/info",
+                        "/actuator/prometheus")
                     .permitAll()
                     // Swagger UI и OpenAPI-спецификация открыты: страница документации
                     // загружается без токена, вход выполняется уже из неё (кнопка
