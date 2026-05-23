@@ -16,14 +16,14 @@ import ru.mentee.power.crm.demo.adapter.input.rest.dto.CreatePersonRequest;
 import ru.mentee.power.crm.demo.adapter.input.rest.dto.PersonResponse;
 import ru.mentee.power.crm.demo.domain.model.Person;
 import ru.mentee.power.crm.demo.usecase.port.input.CreatePersonCommand;
-import ru.mentee.power.crm.demo.usecase.port.input.CreatePersonUseCase;
-import ru.mentee.power.crm.demo.usecase.port.input.GetPersonUseCase;
+import ru.mentee.power.crm.demo.usecase.port.input.PersonUseCase;
 
 /**
  * Driving-адаптер: REST API для работы с персонами.
  *
- * <p>Контроллер зависит только от входных портов (интерфейсов use case). Конкретные реализации
- * (сервисы) внедряются Spring через конструктор — это и есть внедрение зависимостей по интерфейсу.
+ * <p>Контроллер зависит только от входного порта {@link PersonUseCase} (интерфейс). Конкретная
+ * реализация (сервис) внедряется Spring через конструктор — это и есть внедрение зависимости по
+ * интерфейсу.
  *
  * <p>Контроллер не содержит бизнес-логики: валидирует ввод, вызывает use case, маппит результат в
  * DTO.
@@ -33,13 +33,10 @@ import ru.mentee.power.crm.demo.usecase.port.input.GetPersonUseCase;
 @Tag(name = "Персоны", description = "Создание и получение персон CRM")
 public class PersonRestController {
 
-  private final CreatePersonUseCase createPersonUseCase;
-  private final GetPersonUseCase getPersonUseCase;
+  private final PersonUseCase personUseCase;
 
-  public PersonRestController(
-      CreatePersonUseCase createPersonUseCase, GetPersonUseCase getPersonUseCase) {
-    this.createPersonUseCase = createPersonUseCase;
-    this.getPersonUseCase = getPersonUseCase;
+  public PersonRestController(PersonUseCase personUseCase) {
+    this.personUseCase = personUseCase;
   }
 
   /**
@@ -59,7 +56,7 @@ public class PersonRestController {
     CreatePersonCommand command =
         new CreatePersonCommand(request.fullName(), request.email(), request.phone());
 
-    Person created = createPersonUseCase.create(command);
+    Person created = personUseCase.create(command);
     PersonResponse response = PersonResponse.from(created);
 
     return ResponseEntity.created(URI.create("/api/v1/persons/" + created.getId())).body(response);
@@ -75,7 +72,7 @@ public class PersonRestController {
       description = "Возвращает персону по UUID. Если персоны нет — 404 (RFC 7807).")
   @GetMapping("/{id}")
   public ResponseEntity<PersonResponse> getById(@PathVariable UUID id) {
-    Person person = getPersonUseCase.getById(id);
+    Person person = personUseCase.getById(id);
     return ResponseEntity.ok(PersonResponse.from(person));
   }
 }

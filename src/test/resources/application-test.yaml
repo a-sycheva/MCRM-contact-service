@@ -28,3 +28,12 @@ spring:
       resourceserver:
         jwt:
           issuer-uri: http://localhost/realms/test
+
+# Поллер outbox: в тестах интервал заведомо больше длительности теста — relay
+# не успевает сработать, и тест детерминированно видит недоставленную строку.
+crm:
+  # В тестах брокера нет — Kafka выключена, активен LoggingOutboxDispatcher.
+  kafka:
+    enabled: false
+  outbox:
+    poll-interval: 3600000

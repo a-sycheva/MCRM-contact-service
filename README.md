@@ -13,12 +13,13 @@
 1. [Стек](#стек)
 2. [Гексагональная архитектура](#гексагональная-архитектура)
 3. [REST API](#rest-api)
-4. [Liquibase — управление схемой БД](#liquibase)
-5. [Интеграции](#интеграции)
-6. [Локальный запуск](#локальный-запуск)
-7. [Тесты](#тесты)
-8. [CI/CD](#cicd)
-9. [Как создать свой сервис на основе эталона](#как-создать-свой-сервис-на-основе-эталона)
+4. [Доступ через gateway](#доступ-через-gateway)
+5. [Liquibase — управление схемой БД](#liquibase)
+6. [Интеграции](#интеграции)
+7. [Локальный запуск](#локальный-запуск)
+8. [Тесты](#тесты)
+9. [CI/CD](#cicd)
+10. [Как создать свой сервис на основе эталона](#как-создать-свой-сервис-на-основе-эталона)
 
 ---
 
@@ -26,11 +27,11 @@
 
 | Компонент           | Версия / значение                                         |
 |---------------------|-----------------------------------------------------------|
-| Java                | 25 (Eclipse Temurin)                                      |
+| Java                | 21 LTS (Eclipse Temurin)                                  |
 | Spring Boot         | 3.5.8                                                     |
 | Spring Cloud        | 2025.0.2 (Northfields)                                    |
 | PostgreSQL          | 16 (Beget Managed PG в prod, Testcontainers в тестах)    |
-| Liquibase           | управляет схемой БД (YAML-формат)                         |
+| Liquibase           | управляет схемой БД (мастер YAML + changeset'ы SQL)       |
 | Spring Security     | OAuth2 Resource Server (JWT → Keycloak)                   |
 | Jib                 | сборка Docker-образа без Dockerfile                       |
 | Spotless            | Google Java Format, форматирование в CI                   |
@@ -60,31 +61,43 @@ ru.mentee.power.crm.demo/
 │
 ├── usecase/                              ← Слой 2: БИЗНЕС-ЛОГИКА (зависит только от domain)
 │   ├── port/
-│   │   ├── in/                           ← Входные порты (интерфейсы use case)
-│   │   │   ├── CreatePersonUseCase.java
-│   │   │   ├── CreatePersonCommand.java
-│   │   │   └── GetPersonUseCase.java
-│   │   └── out/                          ← Выходные порты (абстракции хранилища)
-│   │       └── PersonRepositoryPort.java
-│   └── service/                          ← Реализации use case
-│       ├── CreatePersonService.java
-│       └── GetPersonService.java
+│   │   ├── input/                        ← ВХОДЯЩИЙ порт (один на сущность) + команды
+│   │   │   ├── PersonUseCase.java         ← все сценарии персоны за одним портом
+│   │   │   └── CreatePersonCommand.java
+│   │   └── output/                       ← ИСХОДЯЩИЕ порты (абстракции инфраструктуры)
+│   │       ├── PersonRepositoryPort.java       ← абстракция хранилища
+│   │       └── PersonEventPublisherPort.java   ← абстракция публикации событий
+│   └── service/                          ← Реализация use case
+│       └── PersonService.java             ← реализует PersonUseCase
 │
 ├── adapter/                              ← Слой 3: АДАПТЕРЫ (зависят от usecase через порты)
-│   ├── in/rest/                          ← Driving-адаптер: HTTP → use case
+│   ├── input/rest/                       ← Driving-адаптер: HTTP → use case
 │   │   ├── PersonRestController.java
 │   │   ├── RestExceptionHandler.java     ← @RestControllerAdvice → RFC 7807 ProblemDetail
 │   │   └── dto/
 │   │       ├── CreatePersonRequest.java  ← Bean Validation аннотации только здесь
 │   │       └── PersonResponse.java
-│   └── out/persistence/                  ← Driven-адаптер: use case → JPA → PostgreSQL
-│       ├── PersonPersistenceAdapter.java ← implements PersonRepositoryPort
-│       ├── PersonEntity.java             ← @Entity только здесь
-│       └── PersonJpaRepository.java      ← Spring Data JPA только здесь
+│   ├── input/messaging/                  ← Driving-адаптер: Kafka → use case
+│   │   └── PersonEventKafkaListener.java
+│   ├── output/persistence/               ← Driven-адаптер: use case → JPA → PostgreSQL
+│   │   ├── PersonPersistenceAdapter.java ← implements PersonRepositoryPort
+│   │   ├── PersonEntity.java             ← @Entity только здесь
+│   │   ├── PersonJpaRepository.java      ← Spring Data JPA только здесь
+│   │   ├── OutboxEntity.java             ← @Entity строки таблицы outbox
+│   │   └── OutboxJpaRepository.java      ← выборка недоставленных событий
+│   └── output/messaging/                 ← Driven-адаптер: публикация событий
+│       ├── OutboxPersonEventPublisher.java ← implements PersonEventPublisherPort (пишет в outbox)
+│       ├── OutboxRelay.java                ← @Scheduled-поллер: доставка из outbox
+│       ├── OutboxDispatcher.java           ← абстракция доставки одного события
+│       ├── KafkaOutboxDispatcher.java      ← реальная отправка в Kafka (crm.kafka.enabled=true)
+│       ├── LoggingOutboxDispatcher.java    ← локальный режим без брокера (crm.kafka.enabled=false)
+│       └── OutboxTracePropagation.java     ← перенос трейс-контекста через границу outbox
 │
 └── config/                               ← Spring-конфигурация
     ├── CorrelationIdFilter.java          ← X-Correlation-Id header + MDC
-    └── SecurityConfig.java              ← OAuth2 Resource Server (JWT)
+    ├── KafkaConfig.java                  ← бины Kafka (активны при crm.kafka.enabled)
+    ├── OpenApiConfig.java                ← springdoc / Swagger UI
+    └── SecurityConfig.java               ← OAuth2 Resource Server (JWT)
 ```
 
 ### Роль каждого слоя
@@ -93,30 +106,37 @@ ru.mentee.power.crm.demo/
 Никаких аннотаций Spring, JPA, Jakarta. Если бизнес-правило изменилось — меняется только
 этот слой.
 
-**`usecase/`** — оркестрация бизнес-логики. Сервисы реализуют входные порты и вызывают
-выходные. Они не знают, пришёл ли запрос по HTTP или из Kafka, хранятся ли данные в PostgreSQL
-или MongoDB. Замена БД = замена адаптера, use case не трогаем.
+**`usecase/`** — оркестрация бизнес-логики. Сервисы реализуют входящие порты
+(`port/input/`) и вызывают исходящие (`port/output/`). Они не знают, пришёл ли запрос
+по HTTP или из Kafka, хранятся ли данные в PostgreSQL или MongoDB. Замена БД = замена
+адаптера, use case не трогаем.
 
-**`adapter/in/rest/`** — HTTP-фасад. Принимает JSON, валидирует, конвертирует в команды,
+**`adapter/input/rest/`** — HTTP-фасад. Принимает JSON, валидирует, конвертирует в команды,
 вызывает use case, конвертирует результат в DTO ответа. Ошибки транслирует в RFC 7807 через
 `RestExceptionHandler`.
 
-**`adapter/out/persistence/`** — JPA-реализация `PersonRepositoryPort`. Здесь единственное
+**`adapter/input/messaging/`** — Kafka-фасад. Слушает входящие события и вызывает use case.
+
+**`adapter/output/persistence/`** — JPA-реализация `PersonRepositoryPort`. Здесь единственное
 место в проекте с `@Entity`, Spring Data JPA и SQL-запросами. Маппинг между `Person`
 (доменная модель) и `PersonEntity` (JPA) — ответственность этого адаптера.
+
+**`adapter/output/messaging/`** — реализация `PersonEventPublisherPort` через паттерн
+Transactional Outbox: `OutboxPersonEventPublisher` пишет событие в таблицу `outbox`,
+`OutboxRelay` (`@Scheduled`) асинхронно его доставляет (см. «Доставка событий»).
 
 **`config/`** — Spring-бины, которые не относятся к бизнес-логике: фильтры, security,
 OpenTelemetry, специфика конфигурации среды.
 
 ### Почему домен изолирован?
 
-1. **Тестируемость:** `CreatePersonService` тестируется без Spring context и без БД —
-   только Mockito-мок `PersonRepositoryPort`. Запускается за миллисекунды.
+1. **Тестируемость:** `PersonService` тестируется без Spring context и без БД —
+   только Mockito-моки выходных портов. Запускается за миллисекунды.
 
 2. **Замена инфраструктуры:** чтобы перейти с PostgreSQL на Cassandra, нужно написать
    новый `PersonCassandraAdapter`. Use case и домен не меняются.
 
-3. **Ясность намерений:** читая `CreatePersonService`, видишь только бизнес-правила,
+3. **Ясность намерений:** читая `PersonService`, видишь только бизнес-правила,
    никакого шума от JPA/HTTP/JDBC.
 
 ---
@@ -177,14 +197,47 @@ OpenTelemetry, специфика конфигурации среды.
 
 ---
 
+## Доступ через gateway
+
+demo-service — внутренний сервис типа `ClusterIP` (`expose: false`). Наружу он **не
+публикуется** и собственного Ingress не имеет. Единственная точка входа стенда —
+demo-gateway: он владеет хостом `demo.dev.k8s.mentee-power.ru` целиком и адресует
+demo-service по префиксу-имени `/demo-service/`.
+
+Карта demo-стенда (внешний URL → что доходит до сервиса):
+
+```
+https://demo.dev.k8s.mentee-power.ru/actuator/**                       → actuator САМОГО gateway
+https://demo.dev.k8s.mentee-power.ru/demo-service/api/v1/**             → demo-service, бизнес-API
+https://demo.dev.k8s.mentee-power.ru/demo-service/swagger-ui/index.html → demo-service, Swagger UI
+https://demo.dev.k8s.mentee-power.ru/demo-service/v3/api-docs           → demo-service, OpenAPI
+https://demo.dev.k8s.mentee-power.ru/demo-service/actuator/**           → demo-service, actuator
+```
+
+Gateway снимает сегмент `/demo-service` фильтром `StripPrefix=1`, прокидывает JWT
+вошедшего пользователя фильтром `TokenRelay` и проставляет `X-Forwarded-Host/Proto/Prefix`
+— по ним springdoc строит корректные URL Swagger UI и OpenAPI за префиксом.
+
+Когда команда копирует шаблон: её gateway владеет хостом `<team>.dev.k8s.mentee-power.ru`,
+каждый сервис команды доступен под своим префиксом `/<имя-сервиса>/`.
+
+---
+
 ## Liquibase
 
-Схема БД управляется Liquibase (YAML-формат). Hibernate только проверяет соответствие
+Схема БД управляется Liquibase. Hibernate только проверяет соответствие
 (`ddl-auto: validate`) — не создаёт и не меняет таблицы.
 
 Файлы:
-- `src/main/resources/db/changelog/db.changelog-master.yaml` — мастер-файл (includes)
-- `src/main/resources/db/changelog/demo-service-1-initial.yaml` — создание таблицы `persons`
+- `src/main/resources/db/changelog/db.changelog-master.yaml` — мастер-changelog
+  (YAML): только список `include` дочерних changelog'ов, без DDL;
+- `src/main/resources/db/changelog/demo-service-*.sql` — changeset'ы в формате
+  **Liquibase formatted SQL** (`-1-initial`, `-2-outbox`, `-3-outbox-traceparent`):
+  DDL пишется обычным SQL.
+
+Мастер — YAML (удобно для дерева `include`), а changeset'ы со схемой — SQL: DDL виден
+как есть, без YAML-обёртки над `createTable`/`addColumn`. Идентичность changeset'а —
+`id` + `author` + путь файла; менять его после применения нельзя.
 
 Таблица `persons`:
 
@@ -200,38 +253,111 @@ OpenTelemetry, специфика конфигурации среды.
 
 ---
 
+## Доставка событий — transactional outbox
+
+При создании персоны сервис публикует доменное событие `PersonCreated`. Наивный путь —
+«сохранить персону в БД, потом отправить в брокер» — **гарантий не даёт**: БД и брокер
+это две разные системы, одной транзакции на обе не существует. Упадёт отправка после
+коммита БД — событие потеряно; упадёт коммит после отправки — ушло событие о данных,
+которых нет.
+
+demo-service решает это паттерном **Transactional Outbox** — в две фазы:
+
+1. **Запись (атомарно).** `PersonService.create` — метод `@Transactional` — сохраняет
+   персону **и** строку события в таблицу `outbox` в одной транзакции: коммитятся
+   вместе или откатываются вместе, событие не теряется и не опережает данные. Делает
+   это `OutboxPersonEventPublisher` — реализация выходного порта `PersonEventPublisherPort`.
+2. **Доставка (асинхронно).** `OutboxRelay` — `@Scheduled`-поллер — отдельно вычитывает
+   недоставленные строки `outbox` (`published_at IS NULL`), доставляет во внешний брокер
+   через `OutboxDispatcher` и проставляет `published_at`. Сбой доставки не критичен: строка
+   уйдёт на следующем цикле (at-least-once). Интервал — `crm.outbox.poll-interval` (мс).
+
+Доставка реальная и зависит от флага `crm.kafka.enabled`:
+
+- **на стенде** (`crm.kafka.enabled=true` в `application.yaml`) активен `KafkaOutboxDispatcher`
+  — событие действительно уходит в топик Kafka `demo.dev.person-events`;
+- **при локальной разработке** без брокера (`crm.kafka.enabled=false`) активен
+  `LoggingOutboxDispatcher` — событие в брокер не отправляется, факт пишется в лог. Это
+  режим разработки, а не продакшн-заглушка.
+
+`@ConditionalOnProperty` на обеих реализациях взаимоисключающие — в контексте всегда ровно
+один бин `OutboxDispatcher`.
+
+### Сквозной трейсинг через outbox
+
+Запись события и его доставка идут в разных потоках (HTTP-поток против потока планировщика),
+поэтому трейс-контекст не переживает эту границу сам по себе. Чтобы трейс не обрывался:
+
+1. при записи события `OutboxPersonEventPublisher` сохраняет W3C-`traceparent` текущего
+   трейса в колонку `outbox.trace_parent` (через `OutboxTracePropagation.capture()`);
+2. `OutboxRelay` перед доставкой восстанавливает трейс из `trace_parent`
+   (`OutboxTracePropagation.runWithRestoredTrace(...)`) и выполняет отправку дочерним span'ом
+   этого трейса.
+
+В итоге в Jaeger один трейс связывает POST-запрос, `PersonService`, запись в outbox, цикл
+relay, Kafka-продьюсер и консьюмера — несмотря на асинхронный разрыв.
+
+---
+
 ## Интеграции
 
 ### Consul — источник конфигурации
 
-demo-service читает конфигурацию из Consul KV:
+demo-service читает конфигурацию из Consul KV. Spring Cloud Consul Config матчит ключ
+по имени сервиса (`spring.application.name`); префикс задаётся настройкой
+`spring.cloud.consul.config.prefix: config/<team>/dev`. Итоговая раскладка ключа:
 
 ```
-config/mcrm/demo/application.yml
+config/<team>/dev/<spring.application.name>/application.yml
+```
+
+Для demo-стенда namespace команды = `mcrm/demo`, имя сервиса = `demo-service`:
+
+```
+config/mcrm/demo/demo-service/application.yml
 ```
 
 Ключи, которые должны быть в Consul:
 - `demo.db.host`, `demo.db.port`, `demo.db.name`, `demo.db.username` — параметры БД
-- `demo.keycloak.issuer-uri` — issuer URL Keycloak (напр., `https://keycloak/realms/mcrm`)
+- `demo.keycloak.issuer-uri` — issuer URL Keycloak (`https://auth.mentee-power.ru/realms/demo`)
 
-Consul подключается через переменные окружения:
+Consul подключается через переменные окружения (в кластере чарт инъектит
+приватный IP data-host):
 ```
-SPRING_CLOUD_CONSUL_HOST=consul.mentee-power.ru
+SPRING_CLOUD_CONSUL_HOST=10.16.0.4
 SPRING_CLOUD_CONSUL_PORT=8500
 ```
 
 ### Vault — секреты
 
-Пароль БД приходит из Vault. Сервис читает:
-```
-secret/mcrm/demo  →  ключ demo.db.password
-```
+Секреты demo-стенда лежат в Vault (KV v2), путь **`secret/mcrm/demo`**. Сервис
+читает оттуда параметры на старте (`spring.config.import: vault://secret/mcrm/demo`).
 
-Vault подключается через:
+| Ключ | Что это |
+|---|---|
+| `demo.db.password` | пароль БД `demo_db` |
+| `demo.keycloak.client-secret` | секрет конфиденциального OAuth2-клиента `demo-gateway` |
+| `spring.cloud.consul.token` | ACL-токен Consul для чтения Consul KV |
+| `demo.keycloak.username` | логин тестового пользователя Keycloak (`demo-user`) |
+| `demo.keycloak.password` | пароль тестового пользователя |
+
+`demo.keycloak.username` / `demo.keycloak.password` нужны человеку, а не сервису:
+ими получают JWT-токен, чтобы дёргать это API через gateway (curl, Postman, Swagger).
+Полная инструкция — раздел [«Получение токена для тестирования API»](https://gitea.mentee-power.ru/mentee-power/demo-gateway#получение-токена-для-тестирования-api)
+в README demo-gateway.
+
+**Посмотреть и обновить из браузера** — Vault UI (вход по `X-Vault-Token`, токен
+выдаёт ментор):
 ```
-SPRING_CLOUD_VAULT_URI=http://vault.mentee-power.ru:8200
-SPRING_CLOUD_VAULT_TOKEN=<hvs.xxxx>
+https://vault.data.mentee-power.ru/ui/vault/secrets/secret/kv/mcrm%2Fdemo/details
 ```
+Правка значения здесь подхватывается сервисом при следующем рестарте или по
+`POST /actuator/refresh`.
+
+Внутри кластера сервис ходит в Vault по приватному адресу — дефолт в
+`application.yaml` (`http://10.16.0.4:8200`); Vault-токен приходит из K8s Secret
+`vault-token` как `SPRING_CLOUD_VAULT_TOKEN` — это единственный внешний секрет,
+всё остальное сервис достаёт уже из Vault.
 
 ### Keycloak — аутентификация (JWT)
 
@@ -239,19 +365,66 @@ SPRING_CLOUD_VAULT_TOKEN=<hvs.xxxx>
 Spring Security проверяет подпись через `issuer-uri` — запрашивает публичные ключи Keycloak
 автоматически (JWKS endpoint).
 
-Настройка в Consul: `demo.keycloak.issuer-uri=https://keycloak.mentee-power.ru/realms/mcrm`
+Настройка в Consul: `demo.keycloak.issuer-uri=https://auth.mentee-power.ru/realms/demo`
 
 В тестах JWT мокируется через `SecurityMockMvcRequestPostProcessors.jwt()` — настоящий
 Keycloak не нужен.
 
 ### OpenTelemetry — трейсинг
 
-Трейсы отправляются на OTLP-коллектор:
+Трейсы (Micrometer Tracing → OTLP) отправляются **напрямую в Jaeger** — отдельного
+OTel-коллектора на стенде нет, Jaeger v2 принимает OTLP по HTTP на порту 4318. Адрес
+инжектит helm-chart переменной окружения:
 ```
-MANAGEMENT_OTLP_TRACING_ENDPOINT=http://otel-collector:4318/v1/traces
+MANAGEMENT_OTLP_TRACING_ENDPOINT=http://jaeger.observability.svc.cluster.local:4318/v1/traces
 ```
 
-Если переменная не задана — трейсинг не отправляется (безопасный дефолт).
+Если переменная не задана (локальный запуск) — трейсинг не отправляется (безопасный дефолт).
+
+### Kafka — события (демо)
+
+Работа с Kafka управляется флагом `crm.kafka.enabled`. demo-service — эталон работы с
+Kafka, поэтому в `application.yaml` флаг задан явно `true`: **на стенде Kafka включена**,
+интеграция рабочая, не заглушка. Профили `test` и `local` переопределяют флаг на `false`
+(`application-test.yaml` / `application-local.yaml`) — там брокера нет, Kafka-бины не создаются.
+
+- **Исходящие** события идут через Transactional Outbox (раздел «Доставка событий»
+  выше). На стенде `OutboxRelay` **реально отправляет** недоставленные строки `outbox`
+  в топик `demo.dev.person-events` через `KafkaOutboxDispatcher`. При локальной
+  разработке без брокера активен `LoggingOutboxDispatcher` — событие в Kafka не уходит,
+  только логируется (режим разработки).
+- **Входящие** — `PersonEventKafkaListener` (`adapter/input/messaging`): демо-консьюмер
+  `@KafkaListener` читает события из того же топика. `traceId` продолжается из заголовков
+  сообщения, поэтому цепочка producer → consumer видна одним трейсом в Jaeger.
+- `KafkaConfig` (`config/`) создаёт топик при старте; схема имён топиков стенда —
+  `<team>.<env>.<событие>`.
+
+**Сквозной трейсинг.** Запись события и его доставка идут в разных потоках. Чтобы трейс
+не обрывался на этой асинхронной границе, `traceparent` исходного трейса сохраняется в
+строку outbox (колонка `trace_parent`), а `OutboxRelay` восстанавливает по нему трейс
+перед отправкой. Результат — один трейс в Jaeger от POST-запроса до Kafka-консьюмера,
+проходящий сквозь асинхронный outbox.
+
+Подробно про Kafka на DevStand — [onboarding/08-kafka.md](https://gitea.mentee-power.ru/mentee-power/onboarding/src/branch/master/08-kafka.md).
+
+#### Проверка end-to-end
+
+1. **Создай персону** — `POST /api/v1/persons` через gateway, с JWT-токеном Keycloak
+   (см. [«Доступ через gateway»](#доступ-через-gateway)). Запрос записывает персону и
+   строку события `PersonCreated` в `outbox` в одной транзакции.
+2. **Дождись relay.** В пределах poll-interval (`crm.outbox.poll-interval`, мс)
+   `OutboxRelay` выберет недоставленную строку и `KafkaOutboxDispatcher` отправит событие
+   в топик `demo.dev.person-events`.
+3. **Проверь приём.** `PersonEventKafkaListener` залогирует полученное сообщение
+   (`Получено событие person: key=… value=…`).
+4. **Посмотри трейс в Jaeger** — `https://jaeger.k8s.mentee-power.ru`. Должен быть **один**
+   трейс, проходящий через всю цепочку: POST → `PersonService` → запись в outbox → цикл
+   relay → Kafka-продьюсер → консьюмер.
+5. **Посмотри логи этого трейса** в Grafana / Loki — `https://grafana.k8s.mentee-power.ru`.
+   В каждой строке лога есть поле `traceID=…`; derived field в Loki по нему ведёт прямо
+   в соответствующий трейс Jaeger.
+
+Прогоны CI demo-service — [вкладка Actions](https://gitea.mentee-power.ru/mentee-power/demo-service/actions).
 
 ---
 
@@ -289,12 +462,9 @@ curl http://localhost:8080/actuator/health
 ```bash
 ./gradlew spotlessApply   # автоформатирование (Google Java Style)
 ./gradlew spotlessCheck   # проверка форматирования
-./gradlew spotbugsMain    # SpotBugs (запускать на JDK 21!)
-./gradlew pmdMain         # PMD (работает на JDK 25)
+./gradlew spotbugsMain    # SpotBugs (статический анализ байткода)
+./gradlew pmdMain         # PMD (статический анализ исходников)
 ```
-
-> **Внимание:** SpotBugs не поддерживает байткод JDK 25 (BCEL 6.10 знает только Java 24).
-> Запускай `spotbugsMain` на JDK 21. В CI стадия `quality` тоже использует JDK 21.
 
 ---
 
@@ -309,8 +479,8 @@ curl http://localhost:8080/actuator/health
 Тестируют бизнес-логику в изоляции. Без Spring context, без БД. Зависимости мокируются
 через Mockito.
 
-Пример: `CreatePersonServiceTest` проверяет `CreatePersonService` с мок-реализацией
-`PersonRepositoryPort`. Два сценария: успешное создание и дублирование email.
+Пример: `PersonServiceTest` проверяет `PersonService` с мок-реализациями выходных
+портов. Сценарии: создание, дубль email, получение по id, отсутствие персоны.
 
 ### Интеграционные тесты (`*IT`)
 
@@ -320,23 +490,26 @@ curl http://localhost:8080/actuator/health
 JWT мокируется через `SecurityMockMvcRequestPostProcessors.jwt()`.
 
 Пример: `PersonRestControllerIT` тестирует REST API end-to-end:
-POST 201, POST дубль 409, GET 200, GET несуществующий 404.
+POST 201, POST дубль 409, GET 200, GET несуществующий 404, запись события в `outbox`.
 
 ---
 
 ## CI/CD
 
-CI реализован в `.gitea/workflows/ci.yaml`. Все стадии используют JDK 21. Стадии:
+CI реализован в `.gitea/workflows/ci.yaml` — тонкий вызов composite actions из
+`mentee-power/ci`. Все стадии на JDK 21:
 
-| Стадия       | Когда                       | Что делает                           |
-|--------------|-----------------------------|--------------------------------------|
-| commit-lint  | только pull_request         | Проверяет формат коммитов            |
-| spotless     | не ветка test               | Форматирование Google Java Style     |
-| build        | не ветка test               | Компиляция без тестов                |
-| test         | не ветка test               | Unit + интеграционные тесты          |
-| quality      | не ветка test               | SpotBugs + PMD                       |
-| image        | develop / workflow_dispatch | Jib push в Gitea Registry            |
-| deploy       | develop / test / dispatch   | Обновление тега в `helm-values`      |
+| Стадия            | Когда                  | Что делает                          |
+|-------------------|------------------------|-------------------------------------|
+| spotless          | не ветка `test`        | Форматирование Google Java Style    |
+| compile           | не ветка `test`        | Компиляция без тестов               |
+| test              | не ветка `test`        | Unit + интеграционные тесты         |
+| quality           | не ветка `test`        | SpotBugs + PMD                      |
+| image             | `develop` / `workflow_dispatch` | Jib push образа в Gitea Registry |
+| deploy            | `develop` / `test`     | Обновление тега в `helm-values`     |
+| promote-to-master | ветка `test`           | Сдвиг `master` на релизный коммит   |
+
+Прогоны CI — **[вкладка Actions репозитория](https://gitea.mentee-power.ru/mentee-power/demo-service/actions)**.
 
 ### Версионирование — SemVer (ADR-017)
 
@@ -345,12 +518,13 @@ CI реализован в `.gitea/workflows/ci.yaml`. Все стадии ис�
 
 | Ветка / событие                  | Тег образа                          | Пример                     |
 |-----------------------------------|-------------------------------------|----------------------------|
-| фича-ветка / `workflow_dispatch`  | `<VERSION>-<JIRA>.SNAPSHOT.<run>`    | `0.1.0-MCRM-5.SNAPSHOT.7`  |
-| `develop`                         | `<VERSION>-rc.<run>` (кандидат)      | `0.1.0-rc.23`              |
-| `test`                            | `<VERSION>` — релиз, `crane`-перетег rc-образа без пересборки | `0.1.0` |
+| фича-ветка / `workflow_dispatch`  | `<VERSION>-<JIRA>.SNAPSHOT.<run>`    | `1.0.0-MCRM-5.SNAPSHOT.7`  |
+| `develop`                         | `<VERSION>-rc.<run>` (кандидат)      | `1.0.0-rc.23`              |
+| `test`                            | `<VERSION>` — релиз, `crane`-перетег rc-образа без пересборки | `1.0.0` |
 
-Новый релиз = ручной бамп `VERSION` (напр. `0.1.0` → `0.2.0`). Мутабельный `latest` не
-используется — ArgoCD реагирует только на смену строки тега.
+Первый релиз — `1.0.0`; после релиза в `master` `VERSION` бампится на следующую
+(`1.1.0` / `1.0.1`). Мутабельный `latest` не используется — ArgoCD реагирует
+только на смену строки тега.
 
 **GitOps:** стадия `deploy` обновляет `.services["demo-service"].tag` в репо
 `mentee-power/helm-values`. ArgoCD видит изменение и раскатывает новый образ автоматически.
@@ -370,12 +544,13 @@ CI реализован в `.gitea/workflows/ci.yaml`. Все стадии ис�
 
 5. В CI (`ci.yaml`) ничего менять не нужно — он параметризован через `github.repository`.
 
-6. Добавь своему сервису конфигурацию в Consul KV:
+6. Добавь своему сервису конфигурацию в Consul KV. Namespace = название твоей
+   команды (`<team>`), не `mcrm` — у каждой команды свой:
    ```
-   config/mcrm/<твой-сервис>/application.yml
+   config/<team>/dev/<имя-сервиса>/application.yml
    ```
 
 7. Добавь секреты в Vault:
    ```
-   secret/mcrm/<твой-сервис>
+   secret/<team>/dev/<контекст>
    ```
