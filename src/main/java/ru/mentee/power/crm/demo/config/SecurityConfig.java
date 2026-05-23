@@ -23,9 +23,10 @@ import org.springframework.security.web.SecurityFilterChain;
  * Поскольку Spring Boot 3 актуальный {@code ManagementWebSecurityAutoConfiguration} условно не
  * активируется при наличии user {@code SecurityFilterChain} bean, наш основной chain покрывает
  * actuator endpoints и блокирует их JWT-фильтром. Канонический фикс: отдельный chain с
- * {@code @Order(HIGHEST_PRECEDENCE)} и matcher {@link EndpointRequest#toAnyEndpoint()} — пропускает
- * все actuator-пути без auth. K8s probes и Prometheus-scrape ходят без JWT по ClusterIP, наружу
- * через Ingress порт 8081 не торчит.
+ * {@code @Order(HIGHEST_PRECEDENCE)} и matcher {@link
+ * EndpointRequest.to("health","info","prometheus","refresh")} — пропускает все actuator-пути без
+ * auth. K8s probes и Prometheus-scrape ходят без JWT по ClusterIP, наружу через Ingress порт 8081
+ * не торчит.
  */
 @Configuration
 @EnableWebSecurity
@@ -33,14 +34,15 @@ public class SecurityConfig {
 
   /**
    * Отдельный chain под actuator-эндпоинты. {@code @Order(HIGHEST_PRECEDENCE)} гарантирует, что
-   * этот chain пробуется ПЕРВЫМ; matcher {@link EndpointRequest#toAnyEndpoint()} ловит только
-   * actuator-пути ({@code /actuator/**}), остальные запросы падают в основной chain ниже.
-   * Безопасно: actuator слушает на ClusterIP-only порту 8081 (helm-chart не делает IngressRoute).
+   * этот chain пробуется ПЕРВЫМ; matcher {@link
+   * EndpointRequest.to("health","info","prometheus","refresh")} ловит только actuator-пути ({@code
+   * /actuator/**}), остальные запросы падают в основной chain ниже. Безопасно: actuator слушает на
+   * ClusterIP-only порту 8081 (helm-chart не делает IngressRoute).
    */
   @Bean
   @Order(Ordered.HIGHEST_PRECEDENCE)
   public SecurityFilterChain actuatorSecurityFilterChain(HttpSecurity http) throws Exception {
-    return http.securityMatcher(EndpointRequest.toAnyEndpoint())
+    return http.securityMatcher(EndpointRequest.to("health", "info", "prometheus", "refresh"))
         .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
         .csrf(csrf -> csrf.disable())
         .build();
