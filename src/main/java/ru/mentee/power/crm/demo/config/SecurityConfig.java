@@ -2,7 +2,6 @@ package ru.mentee.power.crm.demo.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -14,8 +13,14 @@ import org.springframework.security.web.SecurityFilterChain;
  * <p>demo-service не держит сессий: каждый запрос аутентифицируется JWT-токеном, выданным Keycloak.
  * Issuer URI настраивается через Consul (ключ {@code demo.keycloak.issuer-uri}).
  *
- * <p>Публичные эндпоинты — только Actuator health/info (для проб K8s / ArgoCD rollout). Все
- * бизнес-ручки ({@code /api/**}) требуют валидного JWT.
+ * <p>Публичные эндпоинты на основном порту — только Swagger UI / OpenAPI-спека (загрузка
+ * без токена, вход через кнопку «Authorize»). Все бизнес-ручки ({@code /api/**}) требуют
+ * валидного JWT.
+ *
+ * <p>Actuator (health/info/prometheus) живёт на отдельном internal-only порту
+ * (management.server.port=8081, ADR-024) — там Spring Security autoconfig
+ * отключён через {@code spring.autoconfigure.exclude} → K8s probes и
+ * Prometheus-scrape ходят без JWT по ClusterIP, наружу через Ingress этот порт не торчит.
  */
 @Configuration
 @EnableWebSecurity
@@ -32,21 +37,19 @@ public class SecurityConfig {
         .authorizeHttpRequests(
             auth ->
                 auth
-                    // Actuator probes открыты для K8s liveness/readiness.
-                    // /actuator/prometheus — для cluster-scrape Prometheus'ом из
-                    // observability-namespace (ClusterIP, наружу не выставлен).
-                    .requestMatchers(
-                        HttpMethod.GET,
-                        "/actuator/health",
-                        "/actuator/info",
-                        "/actuator/prometheus")
-                    .permitAll()
                     // Swagger UI и OpenAPI-спецификация открыты: страница документации
                     // загружается без токена, вход выполняется уже из неё (кнопка
                     // «Authorize» → Keycloak).
                     .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
                     .permitAll()
-                    // Всё остальное требует JWT
+                    // Всё остальное требует JWT.
+                    //
+                    // Actuator (health/info/prometheus) НЕ матчится здесь: он
+                    // живёт на отдельном internal-only порту (management.server.port
+                    // в application.yaml), где Spring Security автоконфиг отключён
+                    // через spring.autoconfigure.exclude ManagementWebSecurityAutoConfiguration.
+                    // K8s probes и Prometheus-scrape ходят на :8081, наружу через
+                    // gateway/Ingress этот порт не торчит (см. ADR-024).
                     .anyRequest()
                     .authenticated())
         // Проверка JWT через issuer-uri из application.yaml
