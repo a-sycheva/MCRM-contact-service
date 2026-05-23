@@ -56,6 +56,9 @@ dependencies {
 
   // ── Observability: Micrometer + OpenTelemetry tracing ────────────────────
   implementation 'io.micrometer:micrometer-tracing-bridge-otel'
+  // Регистрирует /actuator/prometheus — без этой зависимости endpoint
+  // физически не существует и Prometheus-scrape не работает.
+  implementation 'io.micrometer:micrometer-registry-prometheus'
   implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
 
   // ── Kafka (демо-интеграция; бины активны только при crm.kafka.enabled) ────
