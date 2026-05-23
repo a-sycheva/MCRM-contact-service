@@ -13,14 +13,13 @@ import org.springframework.security.web.SecurityFilterChain;
  * <p>demo-service не держит сессий: каждый запрос аутентифицируется JWT-токеном, выданным Keycloak.
  * Issuer URI настраивается через Consul (ключ {@code demo.keycloak.issuer-uri}).
  *
- * <p>Публичные эндпоинты на основном порту — только Swagger UI / OpenAPI-спека (загрузка
- * без токена, вход через кнопку «Authorize»). Все бизнес-ручки ({@code /api/**}) требуют
- * валидного JWT.
+ * <p>Публичные эндпоинты на основном порту — только Swagger UI / OpenAPI-спека (загрузка без
+ * токена, вход через кнопку «Authorize»). Все бизнес-ручки ({@code /api/**}) требуют валидного JWT.
  *
  * <p>Actuator (health/info/prometheus) живёт на отдельном internal-only порту
- * (management.server.port=8081, ADR-025) — там Spring Security autoconfig
- * отключён через {@code spring.autoconfigure.exclude} → K8s probes и
- * Prometheus-scrape ходят без JWT по ClusterIP, наружу через Ingress этот порт не торчит.
+ * (management.server.port=8081, ADR-025) — там Spring Security autoconfig отключён через {@code
+ * spring.autoconfigure.exclude} → K8s probes и Prometheus-scrape ходят без JWT по ClusterIP, наружу
+ * через Ingress этот порт не торчит.
  */
 @Configuration
 @EnableWebSecurity
