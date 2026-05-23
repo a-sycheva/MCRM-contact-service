@@ -18,7 +18,7 @@ import org.springframework.security.web.SecurityFilterChain;
  * валидного JWT.
  *
  * <p>Actuator (health/info/prometheus) живёт на отдельном internal-only порту
- * (management.server.port=8081, ADR-024) — там Spring Security autoconfig
+ * (management.server.port=8081, ADR-025) — там Spring Security autoconfig
  * отключён через {@code spring.autoconfigure.exclude} → K8s probes и
  * Prometheus-scrape ходят без JWT по ClusterIP, наружу через Ingress этот порт не торчит.
  */
@@ -49,7 +49,7 @@ public class SecurityConfig {
                     // в application.yaml), где Spring Security автоконфиг отключён
                     // через spring.autoconfigure.exclude ManagementWebSecurityAutoConfiguration.
                     // K8s probes и Prometheus-scrape ходят на :8081, наружу через
-                    // gateway/Ingress этот порт не торчит (см. ADR-024).
+                    // gateway/Ingress этот порт не торчит (см. ADR-025).
                     .anyRequest()
                     .authenticated())
         // Проверка JWT через issuer-uri из application.yaml
