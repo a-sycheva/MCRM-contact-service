@@ -1,0 +1,39 @@
+# Конфигурация для тестов. Testcontainers поднимает PostgreSQL сам —
+# DataSource переопределяется в тестах через @DynamicPropertySource.
+#
+# ВАЖНО про отключение Consul/Vault. Фактически их отключает build.gradle
+# (test-таска: systemProperty spring.cloud.{consul,vault}.enabled=false).
+# Свойства ниже сами по себе НЕ срабатывают для импорта vault://: этот
+# профиль-специфичный файл связывается ПОСЛЕ фазы spring.config.import, и к
+# моменту резолва vault:// его ещё не видно — нужна system-property, видимая
+# до старта контекста. Здесь дублируем для явности и для не-import-обращений.
+spring:
+  cloud:
+    consul:
+      enabled: false
+    vault:
+      enabled: false
+
+  jpa:
+    hibernate:
+      ddl-auto: none
+
+  # Liquibase применяется к Testcontainers PostgreSQL
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+  # Security: в интеграционных тестах используется MockMvc + jwt() post-processor
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: http://localhost/realms/test
+
+# Поллер outbox: в тестах интервал заведомо больше длительности теста — relay
+# не успевает сработать, и тест детерминированно видит недоставленную строку.
+crm:
+  # В тестах брокера нет — Kafka выключена, активен LoggingOutboxDispatcher.
+  kafka:
+    enabled: false
+  outbox:
+    poll-interval: 3600000
