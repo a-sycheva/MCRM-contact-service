@@ -6,6 +6,7 @@ plugins {
   id 'com.diffplug.spotless' version '7.0.0'
   id 'com.github.spotbugs' version '6.5.4'
   id 'pmd'
+    id 'org.openapi.generator' version '7.1.0'
 }
 
 group = 'ru.mentee.power.crm'
@@ -32,19 +33,25 @@ dependencyManagement {
   }
 }
 
+ext {
+    lombokVersion = '1.18.36'
+    lombokMapstructBindingVersion = '0.2.0'
+    mapstructVersion = '1.6.3'
+    openapiNullableVersion = '0.2.6'
+}
+
 dependencies {
   // ── Spring Boot starters ──────────────────────────────────────────────────
   implementation 'org.springframework.boot:spring-boot-starter-web'
   implementation 'org.springframework.boot:spring-boot-starter-actuator'
   implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
   implementation 'org.springframework.boot:spring-boot-starter-validation'
-  implementation 'org.springframework.boot:spring-boot-starter-security'
-  implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
 
   // ── OpenAPI / Swagger UI ──────────────────────────────────────────────────
   // springdoc генерирует OpenAPI-спецификацию из контроллеров и отдаёт Swagger UI
   // (/swagger-ui.html). Вход — через Keycloak (Authorization Code + PKCE).
   implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.8.17'
+    implementation "org.openapitools:jackson-databind-nullable:${openapiNullableVersion}"
 
   // ── Database ──────────────────────────────────────────────────────────────
   runtimeOnly 'org.postgresql:postgresql'
@@ -65,12 +72,63 @@ dependencies {
   // Аннотация @SuppressFBWarnings — нужна только на этапе компиляции.
   compileOnly 'com.github.spotbugs:spotbugs-annotations:4.9.8'
 
-  // ── Tests ─────────────────────────────────────────────────────────────────
+
+    // ---- Lombok + MapStruct ----
+    // Lombok для автогенерации геттеров/сеттеров
+    compileOnly "org.projectlombok:lombok:${lombokVersion}"
+    annotationProcessor "org.projectlombok:lombok:${lombokVersion}"
+    // lombok-mapstruct-binding - Мост между Lombok и MapStruct
+    implementation "org.projectlombok:lombok-mapstruct-binding:${lombokMapstructBindingVersion}"
+    // MapStruct (должен быть после Lombok в annotationProcessor)
+    implementation "org.mapstruct:mapstruct:${mapstructVersion}"
+    annotationProcessor "org.mapstruct:mapstruct-processor:${mapstructVersion}"
+
+    // ── Tests ─────────────────────────────────────────────────────────────────
   testImplementation 'org.springframework.boot:spring-boot-starter-test'
   testImplementation 'org.springframework.security:spring-security-test'
   testImplementation 'org.testcontainers:junit-jupiter'
   testImplementation 'org.testcontainers:postgresql'
 }
+
+tasks.withType(JavaCompile).configureEach {
+    options.compilerArgs += [
+            '-Amapstruct.defaultComponentModel=spring',
+            '-Amapstruct.unmappedTargetPolicy=ERROR'
+    ]
+}
+
+// ---- OpenAPI Generator ----
+openApiGenerate {
+    generatorName = "spring"
+    inputSpec = "${projectDir}/src/main/resources/api/openapi-v1.yaml".replace('\\', '/')
+    outputDir = "${buildDir}/generated/openapi"     //если не надо пушить outputDir = "${projectDir}/src/main/java"
+    apiPackage = "ru.mentee.power.crm.contactservice.adapter.input.rest.api"
+    modelPackage = "ru.mentee.power.crm.contactservice.adapter.input.rest.dto"
+    configOptions = [
+            interfaceOnly         : 'true',
+            useSpringBoot3        : 'true',
+            useTags               : 'true',
+            openApiNullable       : 'false',
+            dateLibrary           : 'java8-localdatetime',
+            documentationProvider : 'springdoc',
+            skipSetterForNullable : 'true',
+            skipDefaultInterface  : 'true',
+            additionalModelTypeAnnotations: '@com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)'
+    ]
+
+}
+
+// ---- Подключить сгенерированные файлы ----
+sourceSets {
+    main {
+        java {
+            srcDir "${buildDir}/generated/openapi/src/main/java"
+        }
+    }
+}
+
+compileJava.dependsOn tasks.openApiGenerate
+
 
 tasks.named('test') {
   useJUnitPlatform()
@@ -89,10 +147,12 @@ tasks.named('test') {
 // ── Spotless: Google Java Format ──────────────────────────────────────────────
 spotless {
   java {
-    googleJavaFormat('1.25.2')
+    googleJavaFormat('1.29.0')
     removeUnusedImports()
     trimTrailingWhitespace()
     endWithNewline()
+      target 'src/**/*.java'
+      targetExclude 'build/**', '**/generated/**'
   }
 }
 
@@ -169,7 +229,7 @@ jib {
     image = 'gcr.io/distroless/java-base-debian12:nonroot'
   }
   to {
-    image = 'gitea.mentee-power.ru/mentee-power/demo-service'
+    image = 'gitea.mentee-power.ru/mentee-power/contact-service'
     tags = [project.version.toString()]
     auth {
       username = (project.findProperty('giteaUser') ?: System.getenv('REGISTRY_USER') ?: '').toString()

@@ -97,15 +97,6 @@ spring:
     listener:
       observation-enabled: true
 
-  # OAuth2 Resource Server: проверяет JWT-токены Keycloak. issuer-uri ниже —
-  # дефолт; на стенде его перекрывает Consul-ключ
-  # spring.security.oauth2.resourceserver.jwt.issuer-uri.
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          issuer-uri: https://auth.mentee-power.ru/realms/demo
-
 server:
   port: 8080
   # Swagger UI открывается снаружи через demo-gateway (reverse proxy). Чтобы
@@ -182,4 +173,4 @@ spring:
   config:
     activate:
       on-profile: stand
-    import: "vault://secret/mcrm/demo/dev/demo-service"
+    import: "vault://secret/t26q2n2/dev/consul"

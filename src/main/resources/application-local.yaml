@@ -14,14 +14,6 @@ spring:
     username: demo
     password: demo_secret
 
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          # Для локального тестирования можно поднять Keycloak через docker-compose
-          # или использовать профиль test с замокированным security
-          issuer-uri: http://localhost:8080/realms/demo
-
 # Локально брокера нет — Kafka выключена, активен LoggingOutboxDispatcher.
 crm:
   kafka:
@@ -30,5 +22,4 @@ crm:
 # Локально — максимальная вероятность трейсинга
 management:
   tracing:
-    sampling:
-      probability: 1.0
+    enabled: false
