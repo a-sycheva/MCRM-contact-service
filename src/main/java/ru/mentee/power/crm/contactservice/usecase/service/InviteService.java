@@ -123,14 +123,15 @@ public class InviteService implements InviteUseCase {
   }
 
   private Invite updateExpiredStatus(Invite invite) {
+    Invite updatedInvite = invite;
 
-    if (invite.getStatus().equals(InviteStatus.PENDING)
-        && invite.getExpiresAt().isBefore(LocalDateTime.now())) {
-      invite.setStatus(InviteStatus.EXPIRED);
-      invite = inviteOutPort.updateInvite(invite);
+    if (updatedInvite.getStatus().equals(InviteStatus.PENDING)
+        && updatedInvite.getExpiresAt().isBefore(LocalDateTime.now())) {
+      updatedInvite.setStatus(InviteStatus.EXPIRED);
+      updatedInvite = inviteOutPort.updateInvite(updatedInvite);
     }
 
-    return invite;
+    return updatedInvite;
   }
 
   private Person createPerson(String fullName, String email, String phone) {
