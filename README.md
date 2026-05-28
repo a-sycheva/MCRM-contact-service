@@ -1,4 +1,4 @@
-# demo-service
+# contact-service
 
 Учебный эталонный микросервис курса «Java с нуля до оффера».  
 Реализует управление персонами (contacts) в учебной CRM-системе MCRM.
@@ -42,14 +42,14 @@
 
 ## Гексагональная архитектура
 
-demo-service построен по паттерну **Ports & Adapters** (гексагональная архитектура).
+contact-service построен по паттерну **Ports & Adapters** (гексагональная архитектура).
 Главный принцип: **домен не зависит ни от чего** — ни от Spring, ни от JPA, ни от HTTP.
 Зависимости всегда направлены внутрь — к домену.
 
 ### Дерево пакетов
 
 ```
-ru.mentee.power.crm.demo/
+ru.mentee.power.crm.contactservice/
 ├── DemoServiceApplication.java           ← точка входа (@SpringBootApplication)
 │
 ├── domain/                               ← Слой 1: ДОМЕН (нет ни одной внешней зависимости)
@@ -199,22 +199,22 @@ OpenTelemetry, специфика конфигурации среды.
 
 ## Доступ через gateway
 
-demo-service — внутренний сервис типа `ClusterIP` (`expose: false`). Наружу он **не
+contact-service — внутренний сервис типа `ClusterIP` (`expose: false`). Наружу он **не
 публикуется** и собственного Ingress не имеет. Единственная точка входа стенда —
 demo-gateway: он владеет хостом `demo.dev.k8s.mentee-power.ru` целиком и адресует
-demo-service по префиксу-имени `/demo-service/`.
+contact-service по префиксу-имени `/contact-service/`.
 
 Карта demo-стенда (внешний URL → что доходит до сервиса):
 
 ```
 https://demo.dev.k8s.mentee-power.ru/actuator/**                       → actuator САМОГО gateway
-https://demo.dev.k8s.mentee-power.ru/demo-service/api/v1/**             → demo-service, бизнес-API
-https://demo.dev.k8s.mentee-power.ru/demo-service/swagger-ui/index.html → demo-service, Swagger UI
-https://demo.dev.k8s.mentee-power.ru/demo-service/v3/api-docs           → demo-service, OpenAPI
-https://demo.dev.k8s.mentee-power.ru/demo-service/actuator/**           → demo-service, actuator
+https://demo.dev.k8s.mentee-power.ru/contact-service/api/v1/**             → contact-service, бизнес-API
+https://demo.dev.k8s.mentee-power.ru/contact-service/swagger-ui/index.html → contact-service, Swagger UI
+https://demo.dev.k8s.mentee-power.ru/contact-service/v3/api-docs           → contact-service, OpenAPI
+https://demo.dev.k8s.mentee-power.ru/contact-service/actuator/**           → contact-service, actuator
 ```
 
-Gateway снимает сегмент `/demo-service` фильтром `StripPrefix=1`, прокидывает JWT
+Gateway снимает сегмент `/contact-service` фильтром `StripPrefix=1`, прокидывает JWT
 вошедшего пользователя фильтром `TokenRelay` и проставляет `X-Forwarded-Host/Proto/Prefix`
 — по ним springdoc строит корректные URL Swagger UI и OpenAPI за префиксом.
 
@@ -231,7 +231,7 @@ Gateway снимает сегмент `/demo-service` фильтром `StripPre
 Файлы:
 - `src/main/resources/db/changelog/db.changelog-master.yaml` — мастер-changelog
   (YAML): только список `include` дочерних changelog'ов, без DDL;
-- `src/main/resources/db/changelog/demo-service-*.sql` — changeset'ы в формате
+- `src/main/resources/db/changelog/contact-service-*.sql` — changeset'ы в формате
   **Liquibase formatted SQL** (`-1-initial`, `-2-outbox`, `-3-outbox-traceparent`):
   DDL пишется обычным SQL.
 
@@ -261,7 +261,7 @@ Gateway снимает сегмент `/demo-service` фильтром `StripPre
 коммита БД — событие потеряно; упадёт коммит после отправки — ушло событие о данных,
 которых нет.
 
-demo-service решает это паттерном **Transactional Outbox** — в две фазы:
+contact-service решает это паттерном **Transactional Outbox** — в две фазы:
 
 1. **Запись (атомарно).** `PersonService.create` — метод `@Transactional` — сохраняет
    персону **и** строку события в таблицу `outbox` в одной транзакции: коммитятся
@@ -303,7 +303,7 @@ relay, Kafka-продьюсер и консьюмера — несмотря н�
 
 ### Consul — источник конфигурации
 
-demo-service читает конфигурацию из Consul KV. Spring Cloud Consul Config матчит ключ
+contact-service читает конфигурацию из Consul KV. Spring Cloud Consul Config матчит ключ
 по имени сервиса (`spring.application.name`); префикс задаётся настройкой
 `spring.cloud.consul.config.prefix: config/<team>/dev`. Итоговая раскладка ключа:
 
@@ -311,10 +311,10 @@ demo-service читает конфигурацию из Consul KV. Spring Cloud 
 config/<team>/dev/<spring.application.name>/application.yml
 ```
 
-Для demo-стенда namespace команды = `mcrm/demo`, имя сервиса = `demo-service`:
+Для demo-стенда namespace команды = `mcrm/demo`, имя сервиса = `contact-service`:
 
 ```
-config/mcrm/demo/demo-service/application.yml
+config/mcrm/demo/contact-service/application.yml
 ```
 
 Ключи, которые должны быть в Consul:
@@ -383,7 +383,7 @@ MANAGEMENT_OTLP_TRACING_ENDPOINT=http://jaeger.observability.svc.cluster.local:4
 
 ### Kafka — события (демо)
 
-Работа с Kafka управляется флагом `crm.kafka.enabled`. demo-service — эталон работы с
+Работа с Kafka управляется флагом `crm.kafka.enabled`. contact-service — эталон работы с
 Kafka, поэтому в `application.yaml` флаг задан явно `true`: **на стенде Kafka включена**,
 интеграция рабочая, не заглушка. Профили `test` и `local` переопределяют флаг на `false`
 (`application-test.yaml` / `application-local.yaml`) — там брокера нет, Kafka-бины не создаются.
@@ -424,7 +424,7 @@ Kafka, поэтому в `application.yaml` флаг задан явно `true`:
    В каждой строке лога есть поле `traceID=…`; derived field в Loki по нему ведёт прямо
    в соответствующий трейс Jaeger.
 
-Прогоны CI demo-service — [вкладка Actions](https://gitea.mentee-power.ru/mentee-power/demo-service/actions).
+Прогоны CI contact-service — [вкладка Actions](https://gitea.mentee-power.ru/mentee-power/contact-service/actions).
 
 ---
 
@@ -509,7 +509,7 @@ CI реализован в `.gitea/workflows/ci.yaml` — тонкий вызо�
 | deploy            | `develop` / `test`     | Обновление тега в `helm-values`     |
 | promote-to-master | ветка `test`           | Сдвиг `master` на релизный коммит   |
 
-Прогоны CI — **[вкладка Actions репозитория](https://gitea.mentee-power.ru/mentee-power/demo-service/actions)**.
+Прогоны CI — **[вкладка Actions репозитория](https://gitea.mentee-power.ru/mentee-power/contact-service/actions)**.
 
 ### Версионирование — SemVer (ADR-017)
 
@@ -526,7 +526,7 @@ CI реализован в `.gitea/workflows/ci.yaml` — тонкий вызо�
 (`1.1.0` / `1.0.1`). Мутабельный `latest` не используется — ArgoCD реагирует
 только на смену строки тега.
 
-**GitOps:** стадия `deploy` обновляет `.services["demo-service"].tag` в репо
+**GitOps:** стадия `deploy` обновляет `.services["contact-service"].tag` в репо
 `mentee-power/helm-values`. ArgoCD видит изменение и раскатывает новый образ автоматически.
 
 ---
@@ -535,7 +535,7 @@ CI реализован в `.gitea/workflows/ci.yaml` — тонкий вызо�
 
 1. В Gitea нажми **«Use this template»** — создастся новый репозиторий с той же структурой.
 
-2. Переименуй пакет: `ru.mentee.power.crm.demo` → `ru.mentee.power.crm.<твой-сервис>`
+2. Переименуй пакет: `ru.mentee.power.crm.contactservice` → `ru.mentee.power.crm.<твой-сервис>`
    (Find & Replace в IDE).
 
 3. Замени доменную модель `Person` на свою сущность.
