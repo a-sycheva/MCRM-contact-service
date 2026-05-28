@@ -25,28 +25,28 @@ jobs:
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-spotless@v3
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-spotless@v4
 
   compile:
     needs: spotless
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-compile@v3
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-compile@v4
 
   test:
     needs: compile
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-test@v3
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-test@v4
 
   quality:
     needs: test
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-quality@v3
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-quality@v4
 
   # develop → rc-образ; pre-release-тег v* → snapshot-образ версии-из-тега.
   image:
@@ -57,7 +57,7 @@ jobs:
       image-tag: ${{ steps.build.outputs.image-tag }}
     steps:
       - id: build
-        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/jib-image@v3
+        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/jib-image@v4
         with:
           registry-user: ${{ secrets.REGISTRY_USER }}
           registry-token: ${{ secrets.REGISTRY_TOKEN }}
@@ -74,13 +74,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - id: prep
-        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v3
+        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v4
         with:
           service-name: contact-service
           registry-user: ${{ secrets.REGISTRY_USER }}
           registry-token: ${{ secrets.REGISTRY_TOKEN }}
           image-tag: ${{ needs.image.outputs.image-tag }}
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-tag@v3
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-tag@v4
         with:
           service: contact-service
           tag: ${{ steps.prep.outputs.tag }}
@@ -92,6 +92,6 @@ jobs:
     if: github.ref == 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/promote-master@v3
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/promote-master@v4
         with:
           token: ${{ secrets.REGISTRY_TOKEN }}
