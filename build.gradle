@@ -161,6 +161,7 @@ spotbugs {
   ignoreFailures = false
   effort = 'max'
   reportLevel = 'medium'
+    excludeFilter = file('config/spotbugs/exclude.xml')
 }
 
 // Анализируем только main-исходники; тестовый анализ отключён (шум > польза).
@@ -180,6 +181,14 @@ pmd {
   ruleSets = []
   ruleSetFiles = files("${rootDir}/config/pmd/ruleset.xml")
   consoleOutput = true
+}
+
+pmdMain {
+    source = sourceSets.main.java.filter {
+        !it.path.contains('generated') &&
+                !it.path.contains('adapter/input/rest/api') &&
+                !it.path.contains('adapter/input/rest/dto')
+    }
 }
 
 // Анализируем только main-исходники.

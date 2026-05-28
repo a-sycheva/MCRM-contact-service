@@ -1,0 +1,13 @@
+<FindBugsFilter>
+    <!-- Игнорировать сгенерированные OpenAPI классы -->
+    <Match>
+        <Package name="~ru\.mentee\.power\.crm\.contactservice\.adapter\.input\.rest\.dto.*"/>
+    </Match>
+    <Match>
+        <Package name="~ru\.mentee\.power\.crm\.contactservice\.adapter\.input\.rest\.api.*"/>
+    </Match>
+    <!-- Игнорировать всё в build/generated -->
+    <Match>
+        <Source name="~.*build/generated/.*"/>
+    </Match>
+</FindBugsFilter>
