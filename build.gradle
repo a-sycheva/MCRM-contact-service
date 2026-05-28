@@ -238,7 +238,7 @@ jib {
     image = 'gcr.io/distroless/java-base-debian12:nonroot'
   }
   to {
-    image = 'gitea.mentee-power.ru/mentee-power/contact-service'
+    image = 'gitea.mentee-power.ru/t26q2n2/contact-service'
     tags = [project.version.toString()]
     auth {
       username = (project.findProperty('giteaUser') ?: System.getenv('REGISTRY_USER') ?: '').toString()
@@ -260,7 +260,7 @@ jib {
     // entrypoint задаём явно: свой java + классический classpath-layout Jib.
     entrypoint = ['/opt/jre/bin/java', '-XX:MaxRAMPercentage=75',
                   '-cp', '/app/resources:/app/classes:/app/libs/*',
-                  'ru.mentee.power.crm.demo.DemoServiceApplication']
+                  'ru.mentee.power.crm.contact-service.ContactServiceApplication']
   }
 }
 
