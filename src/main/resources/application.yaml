@@ -49,7 +49,10 @@ spring:
     url: jdbc:postgresql://10.16.0.3:5432/demo_db
     username: demo
     hikari:
-      maximum-pool-size: 10
+      maximum-pool-size: 4
+      minimum-idle: 0
+      connection-timeout: 5000
+      initialization-fail-timeout: 120000
 
   jpa:
     hibernate:
@@ -97,15 +100,6 @@ spring:
     listener:
       observation-enabled: true
 
-  # OAuth2 Resource Server: проверяет JWT-токены Keycloak. issuer-uri ниже —
-  # дефолт; на стенде его перекрывает Consul-ключ
-  # spring.security.oauth2.resourceserver.jwt.issuer-uri.
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          issuer-uri: https://auth.mentee-power.ru/realms/demo
-
 server:
   port: 8080
   # Swagger UI открывается снаружи через demo-gateway (reverse proxy). Чтобы
@@ -114,11 +108,10 @@ server:
   forward-headers-strategy: framework
 
 management:
-  # Actuator на основном порту 8080. permitAll для actuator-эндпоинтов
-  # вынесен в отдельный SecurityFilterChain @Order(HIGHEST_PRECEDENCE) через
-  # EndpointRequest.toAnyEndpoint() в SecurityConfig.java — это canonical
-  # путь Spring Boot 3 / Spring Security 6, работает для servlet и reactive
-  # одинаково. См. ADR-025.
+  # Отдельный internal-only порт под Actuator — ClusterIP-only, наружу не
+  # торчит. Prometheus-scrape и K8s probes ходят по ClusterIP. ADR-025.
+  server:
+    port: 8081
   endpoints:
     web:
       exposure:

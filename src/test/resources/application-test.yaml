@@ -22,13 +22,6 @@ spring:
   liquibase:
     change-log: classpath:db/changelog/db.changelog-master.yaml
 
-  # Security: в интеграционных тестах используется MockMvc + jwt() post-processor
-  security:
-    oauth2:
-      resourceserver:
-        jwt:
-          issuer-uri: http://localhost/realms/test
-
 # Поллер outbox: в тестах интервал заведомо больше длительности теста — relay
 # не успевает сработать, и тест детерминированно видит недоставленную строку.
 crm:

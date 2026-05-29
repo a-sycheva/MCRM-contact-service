@@ -1,7 +1,6 @@
 package ru.mentee.power.crm.demo.adapter.input.rest;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -31,9 +30,6 @@ import ru.mentee.power.crm.demo.adapter.output.persistence.OutboxJpaRepository;
  *
  * <p>Поднимает полный Spring context + PostgreSQL через Testcontainers. Consul и Vault отключены
  * профилем {@code test} (см. {@code application-test.yaml}).
- *
- * <p>JWT аутентификация мокируется через Spring Security Test {@code jwt()} post-processor —
- * настоящий Keycloak не нужен.
  *
  * <p>Соглашение нейминга MCRM: интеграционные тесты суффикс {@code *IT}.
  */
@@ -69,7 +65,6 @@ class PersonRestControllerIT {
     mockMvc
         .perform(
             post("/api/v1/persons")
-                .with(jwt()) // мок JWT — не нужен реальный Keycloak
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
@@ -100,20 +95,12 @@ class PersonRestControllerIT {
 
     // Первый запрос — успех
     mockMvc
-        .perform(
-            post("/api/v1/persons")
-                .with(jwt())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(body))
+        .perform(post("/api/v1/persons").contentType(MediaType.APPLICATION_JSON).content(body))
         .andExpect(status().isCreated());
 
     // Второй запрос с тем же email — конфликт
     mockMvc
-        .perform(
-            post("/api/v1/persons")
-                .with(jwt())
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(body))
+        .perform(post("/api/v1/persons").contentType(MediaType.APPLICATION_JSON).content(body))
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.status").value(409))
         .andExpect(jsonPath("$.title").value("Конфликт: email уже занят"));
@@ -127,7 +114,6 @@ class PersonRestControllerIT {
         mockMvc
             .perform(
                 post("/api/v1/persons")
-                    .with(jwt())
                     .contentType(MediaType.APPLICATION_JSON)
                     .content(
                         """
@@ -147,7 +133,7 @@ class PersonRestControllerIT {
 
     // Получаем по id
     mockMvc
-        .perform(get("/api/v1/persons/" + id).with(jwt()))
+        .perform(get("/api/v1/persons/" + id))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.id").value(id))
         .andExpect(jsonPath("$.email").value("get-test@example.com"));
@@ -157,7 +143,7 @@ class PersonRestControllerIT {
   @DisplayName("GET /api/v1/persons/{id} несуществующий id → 404 Not Found")
   void getPerson_shouldReturn404_whenNotFound() throws Exception {
     mockMvc
-        .perform(get("/api/v1/persons/" + UUID.randomUUID()).with(jwt()))
+        .perform(get("/api/v1/persons/" + UUID.randomUUID()))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.status").value(404))
         .andExpect(jsonPath("$.title").value("Персона не найдена"));
@@ -169,7 +155,6 @@ class PersonRestControllerIT {
     mockMvc
         .perform(
             post("/api/v1/persons")
-                .with(jwt())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
