@@ -238,7 +238,7 @@ jib {
     image = 'gcr.io/distroless/java-base-debian12:nonroot'
   }
   to {
-    image = 'gitea.mentee-power.ru/t26q2n2/contact-service'
+    image = 'gitea.mentee-power.ru/mcrm-t26q2n2/contact-service'
     tags = [project.version.toString()]
     auth {
       username = (project.findProperty('giteaUser') ?: System.getenv('REGISTRY_USER') ?: '').toString()
