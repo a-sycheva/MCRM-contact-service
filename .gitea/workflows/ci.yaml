@@ -4,8 +4,8 @@ name: ci
 # Actions, и вызывает composite action из mentee-power/ci (ADR-023): логика
 # стадий — единая точка истины в ci, здесь — только граф джоб (порядок/условия).
 #
-# Стадии: spotless → compile → test → quality → image → deploy
-#         → promote-to-master.
+# Стадии: spotless → compile → test → quality → image
+#         → deploy → deploy-verify → promote-to-master.
 # Релиз/snapshot — git-тегом: pre-release-тег v* → snapshot-образ без деплоя.
 #
 # composite action подключается ПОЛНЫМ URL (иначе runner идёт на github.com) и
@@ -25,28 +25,28 @@ jobs:
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-spotless@v4
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-spotless@v5
 
   compile:
     needs: spotless
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-compile@v4
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-compile@v5
 
   test:
     needs: compile
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-test@v4
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-test@v5
 
   quality:
     needs: test
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-quality@v4
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-quality@v5
 
   # develop → rc-образ; pre-release-тег v* → snapshot-образ версии-из-тега.
   image:
@@ -57,7 +57,7 @@ jobs:
       image-tag: ${{ steps.build.outputs.image-tag }}
     steps:
       - id: build
-        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/jib-image@v4
+        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/jib-image@v5
         with:
           registry-user: ${{ secrets.REGISTRY_USER }}
           registry-token: ${{ secrets.REGISTRY_TOKEN }}
@@ -74,24 +74,48 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - id: prep
-        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v4
+        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v5
         with:
           service-name: contact-service
           registry-user: ${{ secrets.REGISTRY_USER }}
           registry-token: ${{ secrets.REGISTRY_TOKEN }}
           image-tag: ${{ needs.image.outputs.image-tag }}
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-tag@v4
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-tag@v5
         with:
           service: contact-service
           tag: ${{ steps.prep.outputs.tag }}
           env: ${{ steps.prep.outputs.stage }}
           token: ${{ secrets.REGISTRY_TOKEN }}
 
-  promote-to-master:
+  # Verify: подтверждаем, что ArgoCD довёл под до Healthy (probes, rollout).
+  # Без этого CI зелёный даже при CrashLoopBackOff / ImagePullBackOff.
+  deploy-verify:
     needs: deploy
+    if: |
+      always() &&
+      needs.deploy.result == 'success' &&
+      !startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - id: prep
+        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v5
+        with:
+          service-name: contact-service
+          registry-user: ${{ secrets.REGISTRY_USER }}
+          registry-token: ${{ secrets.REGISTRY_TOKEN }}
+          image-tag: ''
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-verify@v5
+        with:
+          app-name: contact-${{ steps.prep.outputs.stage }}
+          service-name: contact-service
+          argocd-token: ${{ secrets.ARGOCD_API_TOKEN }}
+
+  promote-to-master:
+    needs: deploy-verify
     if: github.ref == 'refs/heads/test'
     runs-on: ubuntu-latest
     steps:
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/promote-master@v4
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/promote-master@v5
         with:
           token: ${{ secrets.REGISTRY_TOKEN }}

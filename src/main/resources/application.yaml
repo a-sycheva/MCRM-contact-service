@@ -1,6 +1,6 @@
 spring:
   application:
-    name: demo-service
+    name: contact-service
 
   # Внешняя конфигурация (Vault + Consul) импортируется во ВТОРОМ документе
   # этого файла — он активен только при профиле `stand` (на кластере). См. конец
@@ -23,7 +23,7 @@ spring:
         # Списочная форма prefixes (а не устаревшая singular prefix) — обязательна
         # в текущей версии Spring Cloud Consul.
         prefixes:
-          - config/mcrm/demo/dev
+          - config/t26q2n2/dev/contact-service
         format: YAML
         data-key: application.yml
 
@@ -173,4 +173,4 @@ spring:
   config:
     activate:
       on-profile: stand
-    import: "vault://secret/t26q2n2/dev/consul"
+    import: "vault://secret/t26q2n2/dev/contact-service"
