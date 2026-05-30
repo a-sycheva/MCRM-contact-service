@@ -24,6 +24,7 @@ jobs:
   spotless:
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-spotless@v5
 
@@ -31,6 +32,7 @@ jobs:
     needs: spotless
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-compile@v5
 
@@ -38,6 +40,7 @@ jobs:
     needs: compile
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-test@v5
 
@@ -45,6 +48,7 @@ jobs:
     needs: test
     if: github.ref != 'refs/heads/test'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/java-quality@v5
 
@@ -53,6 +57,7 @@ jobs:
     needs: quality
     if: github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     outputs:
       image-tag: ${{ steps.build.outputs.image-tag }}
     steps:
@@ -72,6 +77,13 @@ jobs:
       !startsWith(github.ref, 'refs/tags/') &&
       (needs.image.result == 'success' || github.ref == 'refs/heads/test')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      stage: ${{ steps.prep.outputs.stage }}
+      tag: ${{ steps.tag.outputs.tag }}
+      previous-tag: ${{ steps.tag.outputs.previous-tag }}
+      commit-sha: ${{ steps.tag.outputs.commit-sha }}
+      changed: ${{ steps.tag.outputs.changed }}
     steps:
       - id: prep
         uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v5
@@ -80,7 +92,8 @@ jobs:
           registry-user: ${{ secrets.REGISTRY_USER }}
           registry-token: ${{ secrets.REGISTRY_TOKEN }}
           image-tag: ${{ needs.image.outputs.image-tag }}
-      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-tag@v5
+      - id: tag
+        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-tag@v5
         with:
           service: demo-service
           tag: ${{ steps.prep.outputs.tag }}
@@ -98,23 +111,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
-      - id: prep
-        uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v5
-        with:
-          service-name: demo-service
-          registry-user: ${{ secrets.REGISTRY_USER }}
-          registry-token: ${{ secrets.REGISTRY_TOKEN }}
-          image-tag: ''
       - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-verify@v5
         with:
-          app-name: demo-${{ steps.prep.outputs.stage }}
+          app-name: demo-${{ needs.deploy.outputs.stage }}
           service-name: demo-service
+          expected-values-revision: ${{ needs.deploy.outputs.commit-sha }}
+          expected-tag: ${{ needs.deploy.outputs.tag }}
           argocd-token: ${{ secrets.ARGOCD_API_TOKEN }}
+
+  deploy-rollback:
+    needs: [deploy, deploy-verify]
+    if: |
+      always() &&
+      needs.deploy.result == 'success' &&
+      needs.deploy-verify.result == 'failure' &&
+      needs.deploy.outputs.changed == 'true' &&
+      needs.deploy.outputs.previous-tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-rollback@v5
+        with:
+          service: demo-service
+          env: ${{ needs.deploy.outputs.stage }}
+          rollback-tag: ${{ needs.deploy.outputs.previous-tag }}
+          failed-tag: ${{ needs.deploy.outputs.tag }}
+          failed-revision: ${{ needs.deploy.outputs.commit-sha }}
+          token: ${{ secrets.REGISTRY_TOKEN }}
 
   promote-to-master:
     needs: deploy-verify
     if: github.ref == 'refs/heads/test'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/promote-master@v5
         with:
