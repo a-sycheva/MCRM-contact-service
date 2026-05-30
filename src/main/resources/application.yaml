@@ -124,6 +124,9 @@ logging:
   # извлекает traceID и даёт переход на трейс в Jaeger (см. ConfigMap loki-datasource).
   pattern:
     correlation: ' [traceID=%X{traceId:-} spanID=%X{spanId:-}]'
+  level:
+    org.springframework.cloud.consul: DEBUG
+    org.springframework.vault: DEBUG
 
 # ── Демо-интеграция с Kafka ───────────────────────────────────────────────────
 # demo-service — эталон работы с Kafka, поэтому Kafka ВКЛЮЧЕНА явно. Профили
