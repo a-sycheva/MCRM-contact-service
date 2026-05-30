@@ -125,6 +125,7 @@ jobs:
       always() &&
       needs.deploy.result == 'success' &&
       needs.deploy-verify.result == 'failure' &&
+      github.ref == 'refs/heads/test' &&
       needs.deploy.outputs.changed == 'true' &&
       needs.deploy.outputs.previous-tag != ''
     runs-on: ubuntu-latest
