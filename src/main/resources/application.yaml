@@ -23,7 +23,7 @@ spring:
         # Списочная форма prefixes (а не устаревшая singular prefix) — обязательна
         # в текущей версии Spring Cloud Consul.
         prefixes:
-          - config/t26q2n2/dev/contact-service
+          - config/t26q2n2/dev
         format: YAML
         data-key: application.yml
 
