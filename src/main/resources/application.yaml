@@ -125,8 +125,9 @@ logging:
   pattern:
     correlation: ' [traceID=%X{traceId:-} spanID=%X{spanId:-}]'
   level:
-    org.springframework.cloud.consul: DEBUG
+    org.springframework.cloud.consul: TRACE
     org.springframework.vault: DEBUG
+    org.springframework.boot.context.config: TRACE
 
 # ── Демо-интеграция с Kafka ───────────────────────────────────────────────────
 # demo-service — эталон работы с Kafka, поэтому Kafka ВКЛЮЧЕНА явно. Профили
@@ -176,4 +177,4 @@ spring:
   config:
     activate:
       on-profile: stand
-    import: "vault://secret/t26q2n2/dev/contact-service"
+    import: "vault://secret/t26q2n2/dev/contact-service, consul:"
