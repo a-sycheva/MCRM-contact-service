@@ -125,9 +125,12 @@ logging:
   pattern:
     correlation: ' [traceID=%X{traceId:-} spanID=%X{spanId:-}]'
   level:
-    org.springframework.cloud.consul: TRACE
+    org.springframework.boot.context.properties.bind: TRACE
+    org.springframework.cloud.consul: DEBUG
     org.springframework.vault: DEBUG
-    org.springframework.boot.context.config: TRACE
+    com.zaxxer.hikari: DEBUG
+    org.hibernate: DEBUG
+    org.springframework.jdbc: DEBUG
 
 # ── Демо-интеграция с Kafka ───────────────────────────────────────────────────
 # demo-service — эталон работы с Kafka, поэтому Kafka ВКЛЮЧЕНА явно. Профили
