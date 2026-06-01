@@ -171,4 +171,10 @@ spring:
   config:
     activate:
       on-profile: stand
-    import: "vault://secret/t26q2n2/dev/contact-service, consul:"
+    import: "consul:"
+---
+spring:
+  config:
+    activate:
+      on-profile: stand
+    import: "vault://secret/t26q2n2/dev/contact-service"
