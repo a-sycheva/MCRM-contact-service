@@ -110,6 +110,8 @@ jobs:
         with:
           app-name: t26q2n2-${{ steps.prep.outputs.stage }}
           service-name: contact-service
+          expected-values-revision: ${{ needs.deploy.outputs.commit-sha }}
+          expected-tag: ${{ needs.deploy.outputs.tag }}
           argocd-token: ${{ secrets.ARGOCD_API_TOKEN }}
 
   promote-to-master:
