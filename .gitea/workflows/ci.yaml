@@ -102,12 +102,13 @@ jobs:
         uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-prepare@v5
         with:
           service-name: contact-service
+          registry-org: ${{ github.repository_owner }}
           registry-user: ${{ secrets.REGISTRY_USER }}
           registry-token: ${{ secrets.REGISTRY_TOKEN }}
-          image-tag: ''
+          image-tag: ${{ needs.image.outputs.image-tag }}
       - uses: https://gitea.mentee-power.ru/mentee-power/ci/actions/deploy-verify@v5
         with:
-          app-name: contact-${{ steps.prep.outputs.stage }}
+          app-name: t26q2n2-${{ steps.prep.outputs.stage }}
           service-name: contact-service
           argocd-token: ${{ secrets.ARGOCD_API_TOKEN }}
 
