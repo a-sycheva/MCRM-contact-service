@@ -64,6 +64,7 @@ dependencies {
   // ── Observability: Micrometer + OpenTelemetry tracing ────────────────────
   implementation 'io.micrometer:micrometer-tracing-bridge-otel'
   implementation 'io.opentelemetry:opentelemetry-exporter-otlp'
+  implementation 'io.micrometer:micrometer-registry-prometheus'
 
   // ── Kafka (демо-интеграция; бины активны только при crm.kafka.enabled) ────
   implementation 'org.springframework.kafka:spring-kafka'
